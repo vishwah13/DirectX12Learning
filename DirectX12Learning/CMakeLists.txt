@@ -14,6 +14,7 @@ target_link_libraries(DirectX12Learning PRIVATE
   d3d12.lib
   dxgi.lib
   dxguid.lib
+  dxcompiler.lib
 )
 
 # Resolve Windows SDK version (VS 2026 sets ENV{WindowsSDKVersion} = "10.0.26100.0\")
@@ -40,4 +41,7 @@ add_custom_command(TARGET DirectX12Learning POST_BUILD
     "${WINSDK_BIN_DIR}/dxcompiler.dll"
     "${WINSDK_BIN_DIR}/dxil.dll"
     "$<TARGET_FILE_DIR:DirectX12Learning>/"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shaders"
+    "$<TARGET_FILE_DIR:DirectX12Learning>/Shaders"
 )

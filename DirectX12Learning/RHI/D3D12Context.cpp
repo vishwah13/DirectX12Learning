@@ -1,5 +1,8 @@
-#pragma once
 #include "D3D12Context.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
@@ -74,6 +77,9 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height)	{
 
 	ThrowIfFailed(m_device->CreateFence(0,D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_fence)));
 	m_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+	CreateRootSignature();
+	CreateTrianglePipline();
 }
 
 void DirectXContext::CreateBackBufferRTVs() {
@@ -115,17 +121,15 @@ void DirectXContext::Resize(uint32_t width, uint32_t height) {
 	CreateBackBufferRTVs();
 }
 
-void DirectXContext::RenderClear(const float clearColor[4]) {
-	
+void DirectXContext::RenderFrame(const float clearColor[4]) {
 	if (m_fence->GetCompletedValue() < m_fenceValues[m_frameIndex]) {
 		ThrowIfFailed(m_fence->SetEventOnCompletion(m_fenceValues[m_frameIndex], m_fenceEvent));
 		WaitForSingleObject(m_fenceEvent, INFINITE);
 	}
-
 	ThrowIfFailed(m_commandAllocators[m_frameIndex]->Reset());
-	ThrowIfFailed(m_commandList->Reset(m_commandAllocators[m_frameIndex].Get(), nullptr));
+	ThrowIfFailed(m_commandList->Reset(m_commandAllocators[m_frameIndex].Get(), m_trianglePSO.Get()));
 
-	// Enhanced Barrier from Present to Render target.
+	// Enhanced Barrier PRESENT to RENDER_TARGET
 	D3D12_TEXTURE_BARRIER toRenderTarget = {};
 	toRenderTarget.SyncBefore = D3D12_BARRIER_SYNC_NONE;
 	toRenderTarget.SyncAfter = D3D12_BARRIER_SYNC_RENDER_TARGET;
@@ -142,11 +146,34 @@ void DirectXContext::RenderClear(const float clearColor[4]) {
 	barrierGroup.pTextureBarriers = &toRenderTarget;
 	m_commandList->Barrier(1, &barrierGroup);
 
+	// Clear back buffer
 	CD3DX12_CPU_DESCRIPTOR_HANDLE rtvHandle(
 		m_rtvHeap->GetCPUDescriptorHandleForHeapStart(), m_frameIndex, m_rtvDescriptorSize);
 	m_commandList->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
 
-	// Enhanced Barrier from Render target to Present.
+	// Bind render target + pipeline + dynamic state + draw
+	m_commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+	m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
+	m_commandList->SetPipelineState(m_trianglePSO.Get());
+
+	const D3D12_VIEWPORT viewport = {
+		0.0f, 0.0f,
+		static_cast<float>(m_width),
+		static_cast<float>(m_height),
+		0.0f, 1.0f
+	};
+	const D3D12_RECT scissorRect = {
+		0, 0,
+		static_cast<LONG>(m_width),
+		static_cast<LONG>(m_height)
+	};
+	m_commandList->RSSetViewports(1, &viewport);
+	m_commandList->RSSetScissorRects(1, &scissorRect);
+
+	m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	m_commandList->DrawInstanced(3, 1, 0, 0);
+
+	// Enhanced Barrier RENDER_TARGET to PRESENT
 	D3D12_TEXTURE_BARRIER toPresent = {};
 	toPresent.SyncBefore = D3D12_BARRIER_SYNC_RENDER_TARGET;
 	toPresent.SyncAfter = D3D12_BARRIER_SYNC_NONE;
@@ -166,12 +193,10 @@ void DirectXContext::RenderClear(const float clearColor[4]) {
 	m_commandQueue->ExecuteCommandLists(1, lists);
 	ThrowIfFailed(m_swapChain->Present(1, 0));
 
-	// Signal timeline fence for this frame slot
 	const uint64_t signalValue = m_nextFenceValue++;
 	ThrowIfFailed(m_commandQueue->Signal(m_fence.Get(), signalValue));
 	m_fenceValues[m_frameIndex] = signalValue;
 	m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
-
 }
 
 
@@ -181,4 +206,139 @@ void DirectXContext::WaitForGPU() {
 	ThrowIfFailed(m_commandQueue->Signal(m_fence.Get(), signalValue));
 	ThrowIfFailed(m_fence->SetEventOnCompletion(signalValue, m_fenceEvent));
 	WaitForSingleObject(m_fenceEvent, INFINITE);
+}
+
+void DirectXContext::CreateRootSignature() {
+
+	const D3D12_ROOT_SIGNATURE_FLAGS flags =
+		D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
+		D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
+		D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS |
+		D3D12_ROOT_SIGNATURE_FLAG_DENY_AMPLIFICATION_SHADER_ROOT_ACCESS |
+		D3D12_ROOT_SIGNATURE_FLAG_DENY_MESH_SHADER_ROOT_ACCESS;
+
+	CD3DX12_VERSIONED_ROOT_SIGNATURE_DESC rsDesc;
+	rsDesc.Init_1_1(0, nullptr, 0, nullptr, flags);
+
+	ComPtr<ID3DBlob> serializedRS;
+	ComPtr<ID3DBlob> errorBlob;
+	const HRESULT hr = D3D12SerializeVersionedRootSignature(&rsDesc, &serializedRS, &errorBlob);
+	if (FAILED(hr))
+	{
+		if (errorBlob)
+		{
+			std::printf("RootSignature error:\n%s\n",
+				static_cast<const char*>(errorBlob->GetBufferPointer()));
+		}
+		ThrowIfFailed(hr);
+	}
+
+	ThrowIfFailed(m_device->CreateRootSignature(
+		0,
+		serializedRS->GetBufferPointer(),
+		serializedRS->GetBufferSize(),
+		IID_PPV_ARGS(&m_rootSignature)));
+}
+
+void DirectXContext::CreateTrianglePipline() {
+	ComPtr<IDxcBlob> vsBlob = CompileShader(L"Shaders/Triangle.hlsl",L"VSMain", L"vs_6_6");
+	ComPtr<IDxcBlob> psBlob = CompileShader(L"Shaders/Triangle.hlsl",L"PSMain", L"ps_6_6");
+
+	CD3DX12_DEPTH_STENCIL_DESC depthDesc(D3D12_DEFAULT);
+	depthDesc.DepthEnable = FALSE;
+	depthDesc.StencilEnable = FALSE;
+
+	D3D12_RT_FORMAT_ARRAY rtvFormats = {};
+	rtvFormats.NumRenderTargets = 1;
+	rtvFormats.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+
+	struct TrianglePiplineStateStream
+	{
+		CD3DX12_PIPELINE_STATE_STREAM_ROOT_SIGNATURE        pRootSignature;
+		CD3DX12_PIPELINE_STATE_STREAM_PRIMITIVE_TOPOLOGY    PrimitiveTopologyType;
+		CD3DX12_PIPELINE_STATE_STREAM_VS                    VS;
+		CD3DX12_PIPELINE_STATE_STREAM_PS                    PS;
+		CD3DX12_PIPELINE_STATE_STREAM_RASTERIZER            RasterizerState;
+		CD3DX12_PIPELINE_STATE_STREAM_BLEND_DESC            BlendState;
+		CD3DX12_PIPELINE_STATE_STREAM_DEPTH_STENCIL         DepthStencilState;
+		CD3DX12_PIPELINE_STATE_STREAM_RENDER_TARGET_FORMATS RTVFormats;
+		CD3DX12_PIPELINE_STATE_STREAM_SAMPLE_DESC           SampleDesc;
+	}psoStream;
+
+	psoStream.pRootSignature = m_rootSignature.Get();
+	psoStream.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+	psoStream.VS = D3D12_SHADER_BYTECODE{ vsBlob->GetBufferPointer(), vsBlob->GetBufferSize()};
+	psoStream.PS = D3D12_SHADER_BYTECODE{ psBlob->GetBufferPointer(), psBlob->GetBufferSize()};
+	psoStream.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
+	psoStream.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
+	psoStream.DepthStencilState = depthDesc;
+	psoStream.RTVFormats = rtvFormats;
+	psoStream.SampleDesc = DXGI_SAMPLE_DESC{ 1, 0 };
+
+	D3D12_PIPELINE_STATE_STREAM_DESC streamDesc = {};
+	streamDesc.SizeInBytes = sizeof(psoStream);
+	streamDesc.pPipelineStateSubobjectStream = &psoStream;
+
+	ThrowIfFailed(m_device->CreatePipelineState(&streamDesc, IID_PPV_ARGS(&m_trianglePSO)));
+}
+
+Microsoft::WRL::ComPtr<IDxcBlob> DirectXContext::CompileShader(const std::wstring & relativePath, const wchar_t* entryPoint, const wchar_t* target)
+{
+	wchar_t exePath[MAX_PATH] = {};
+	GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+	const std::filesystem::path shaderPath = std::filesystem::path(exePath).parent_path() / relativePath;
+
+	ComPtr<IDxcUtils> utils;
+	ComPtr<IDxcCompiler3> compiler;
+	ThrowIfFailed(DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils)));
+	ThrowIfFailed(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)));
+
+	ComPtr<IDxcIncludeHandler> includeHandler;
+	ThrowIfFailed(utils->CreateDefaultIncludeHandler(&includeHandler));
+
+	ComPtr<IDxcBlobEncoding> sourceBlob;
+	ThrowIfFailed(utils->LoadFile(shaderPath.c_str(), nullptr, &sourceBlob));
+
+	BOOL encodingKnow = FALSE;
+	UINT32 codePage = DXC_CP_ACP;
+	ThrowIfFailed(sourceBlob->GetEncoding(&encodingKnow,&codePage));
+
+	DxcBuffer sourceBuffer = {};
+	sourceBuffer.Ptr = sourceBlob->GetBufferPointer();
+	sourceBuffer.Size = sourceBlob->GetBufferSize();
+	sourceBuffer.Encoding = encodingKnow ? codePage : DXC_CP_UTF8;
+
+	std::vector<const wchar_t*> args = {
+	L"-E", entryPoint,
+	L"-T", target,
+	};
+#if defined(_DEBUG)
+	args.push_back(L"-Zi");
+	args.push_back(L"-Qembed_debug");
+	args.push_back(L"-Od");
+#else
+	args.push_back(L"-O3");
+#endif
+
+	ComPtr<IDxcResult> result;
+	ThrowIfFailed(compiler->Compile(
+		&sourceBuffer,
+		args.data(),
+		static_cast<UINT32>(args.size()),
+		includeHandler.Get(),
+		IID_PPV_ARGS(&result)));
+
+	ComPtr<IDxcBlobUtf8> errors;
+	result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
+	if (errors && errors->GetStringLength() > 0) {
+		std::printf("DXC output (%ls):\n%s\n", entryPoint, errors->GetStringPointer());
+	}
+
+	HRESULT status = S_OK;
+	ThrowIfFailed(result->GetStatus(&status));
+	ThrowIfFailed(status);
+
+	ComPtr<IDxcBlob> shaderObject;
+	ThrowIfFailed(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&shaderObject), nullptr));
+	return shaderObject;
 }

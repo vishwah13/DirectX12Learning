@@ -47,7 +47,7 @@ int Application::Run(HINSTANCE hInstance, uint32_t width, uint32_t height) {
         }
         else {
             const float cornflowerBlue[4] = { 0.392f, 0.584f, 0.929f, 1.0f };
-            m_dxContext.RenderClear(cornflowerBlue);
+            m_dxContext.RenderFrame(cornflowerBlue);
         }
     }
 

@@ -19,6 +19,10 @@
 #include <DDSTextureLoader.h>
 #include <WICTextureLoader.h>
 
+#include <dxcapi.h>
+#include <stdexcept>
+#include <string>
+
 
 inline void ThrowIfFailed(HRESULT hr)
 {
@@ -36,16 +40,26 @@ public:
 	void Initialize(HWND hwnd, uint32_t width, uint32_t height);
 	void Shutdown();
 	void Resize(uint32_t width, uint32_t height);
-	void RenderClear(const float clearColor[4]);
+	void RenderFrame(const float clearColor[4]);
 
 private:
 	void CreateBackBufferRTVs();
 	void WaitForGPU();
 
+	void CreateRootSignature();
+	void CreateTrianglePipline();
+
+	Microsoft::WRL::ComPtr<IDxcBlob> CompileShader(
+	const std::wstring& relativePath,
+		const wchar_t* entryPoint,
+		const wchar_t* target);
+
 	uint32_t m_width = 0;
 	uint32_t m_height = 0;
-	uint32_t m_frameIndex = 0;
 	uint32_t m_rtvDescriptorSize = 0;
+
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_trianglePSO;
 
 	Microsoft::WRL::ComPtr<IDXGIFactory7> m_factory;
 	Microsoft::WRL::ComPtr<IDXGIAdapter4> m_adapter;
@@ -64,4 +78,5 @@ private:
 	uint64_t m_fenceValues[FrameCount] = {};
 	uint64_t m_nextFenceValue = 1;
 	HANDLE m_fenceEvent = nullptr;
+	uint32_t m_frameIndex = 0;
 };
