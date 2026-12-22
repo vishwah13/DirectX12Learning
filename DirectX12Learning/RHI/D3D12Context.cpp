@@ -27,6 +27,13 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 		dredSettings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
 	}
 
+	// The debugger then stops on the exact API call that caused the error.
+	ComPtr<ID3D12InfoQueue> infoQueue;
+	if (SUCCEEDED(m_device.As(&infoQueue))) {
+		infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, TRUE);
+		infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, TRUE);
+	}
+
 #endif
 
 	ThrowIfFailed(CreateDXGIFactory2(dxgiFactoryFlags, IID_PPV_ARGS(&m_factory)));
@@ -107,6 +114,8 @@ void DirectXContext::Shutdown() {
 }
 
 void DirectXContext::Resize(uint32_t width, uint32_t height) {
+
+	if (!m_device) return;
 
 	if (width == 0 || height == 0 || (width == m_width && height == m_height)) return;
 	WaitForGPU();
@@ -309,7 +318,7 @@ void DirectXContext::CreateGeomentryBuffer() {
 		0, 1, 2, // Upper-right triangle (CW)
 		0, 2, 3, // Lower-left triangle (CW)
 	};
-	m_indexCount = _countof(indices);
+	m_indexCount = static_cast<uint32_t>(_countof(indices));
 
 	const UINT64 vbSize = sizeof(vertices);
 	const UINT64 ibSize = sizeof(indices);

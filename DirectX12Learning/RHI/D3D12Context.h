@@ -22,14 +22,17 @@
 #include <dxcapi.h>
 #include <stdexcept>
 #include <string>
+#include <cstdio>
 
 
 inline void ThrowIfFailed(HRESULT hr)
 {
 	if (FAILED(hr))
 	{
-		// TO-DO: Better error message on why it failed.
-		throw std::runtime_error("DirectX Failed !!");
+		// TO-DO: Better error message right now this  msg[64] is a limitation on how char the error messsage can have.
+		char msg[64] = {};
+		std::snprintf(msg, sizeof(msg), "DirectX call failed: HRESULT 0x%08X", static_cast<unsigned>(hr));
+		throw std::runtime_error(msg);
 	}
 }
 
