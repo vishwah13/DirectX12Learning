@@ -1,12 +1,13 @@
 #include "D3D12Context.h"
 
 #include <cstdio>
+#include<cstring>
 #include <filesystem>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
 
-void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height)	{
+void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 
 	m_width = width;
 	m_height = height;
@@ -41,7 +42,7 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height)	{
 	D3D12MA::ALLOCATOR_DESC allocDesc = {};
 	allocDesc.pDevice = m_device.Get();
 	allocDesc.pAdapter = m_adapter.Get();
-	ThrowIfFailed(D3D12MA::CreateAllocator(&allocDesc,&m_allocator));
+	ThrowIfFailed(D3D12MA::CreateAllocator(&allocDesc, &m_allocator));
 
 	D3D12_COMMAND_QUEUE_DESC queueDesc = {};
 	queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -64,7 +65,7 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height)	{
 	D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
 	rtvHeapDesc.NumDescriptors = FrameCount;
 	rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-	ThrowIfFailed(m_device->CreateDescriptorHeap(&rtvHeapDesc,IID_PPV_ARGS(&m_rtvHeap)));
+	ThrowIfFailed(m_device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&m_rtvHeap)));
 	m_rtvDescriptorSize = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
 	CreateBackBufferRTVs();
@@ -75,11 +76,12 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height)	{
 	ThrowIfFailed(m_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, m_commandAllocators[m_frameIndex].Get(), nullptr, IID_PPV_ARGS(&m_commandList)));
 	ThrowIfFailed(m_commandList->Close());
 
-	ThrowIfFailed(m_device->CreateFence(0,D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_fence)));
+	ThrowIfFailed(m_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_fence)));
 	m_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
 	CreateRootSignature();
 	CreateTrianglePipline();
+	CreateGeomentryBuffer();
 }
 
 void DirectXContext::CreateBackBufferRTVs() {
@@ -94,7 +96,7 @@ void DirectXContext::CreateBackBufferRTVs() {
 
 
 void DirectXContext::Shutdown() {
-	
+
 	if (m_commandQueue && m_fence) {
 		WaitForGPU();
 	}
@@ -105,7 +107,7 @@ void DirectXContext::Shutdown() {
 }
 
 void DirectXContext::Resize(uint32_t width, uint32_t height) {
-	
+
 	if (width == 0 || height == 0 || (width == m_width && height == m_height)) return;
 	WaitForGPU();
 
@@ -171,7 +173,9 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 	m_commandList->RSSetScissorRects(1, &scissorRect);
 
 	m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	m_commandList->DrawInstanced(3, 1, 0, 0);
+	m_commandList->IASetVertexBuffers(0,1, &m_vertexBufferView);
+	m_commandList->IASetIndexBuffer(&m_indexBufferView);
+	m_commandList->DrawIndexedInstanced(m_indexCount, 1, 0, 0, 0);
 
 	// Enhanced Barrier RENDER_TARGET to PRESENT
 	D3D12_TEXTURE_BARRIER toPresent = {};
@@ -201,7 +205,7 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 
 
 void DirectXContext::WaitForGPU() {
-	
+
 	const uint64_t signalValue = m_nextFenceValue++;
 	ThrowIfFailed(m_commandQueue->Signal(m_fence.Get(), signalValue));
 	ThrowIfFailed(m_fence->SetEventOnCompletion(signalValue, m_fenceEvent));
@@ -211,6 +215,7 @@ void DirectXContext::WaitForGPU() {
 void DirectXContext::CreateRootSignature() {
 
 	const D3D12_ROOT_SIGNATURE_FLAGS flags =
+		D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS |
@@ -241,8 +246,8 @@ void DirectXContext::CreateRootSignature() {
 }
 
 void DirectXContext::CreateTrianglePipline() {
-	ComPtr<IDxcBlob> vsBlob = CompileShader(L"Shaders/Triangle.hlsl",L"VSMain", L"vs_6_6");
-	ComPtr<IDxcBlob> psBlob = CompileShader(L"Shaders/Triangle.hlsl",L"PSMain", L"ps_6_6");
+	ComPtr<IDxcBlob> vsBlob = CompileShader(L"Shaders/Triangle.hlsl", L"VSMain", L"vs_6_6");
+	ComPtr<IDxcBlob> psBlob = CompileShader(L"Shaders/Triangle.hlsl", L"PSMain", L"ps_6_6");
 
 	CD3DX12_DEPTH_STENCIL_DESC depthDesc(D3D12_DEFAULT);
 	depthDesc.DepthEnable = FALSE;
@@ -252,9 +257,17 @@ void DirectXContext::CreateTrianglePipline() {
 	rtvFormats.NumRenderTargets = 1;
 	rtvFormats.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
 
+	const D3D12_INPUT_ELEMENT_DESC inputElements[] = {
+			{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
+			  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+			{ "COLOR",    0, DXGI_FORMAT_R32G32B32_FLOAT, 0, D3D12_APPEND_ALIGNED_ELEMENT,
+			  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+	};
+
 	struct TrianglePiplineStateStream
 	{
 		CD3DX12_PIPELINE_STATE_STREAM_ROOT_SIGNATURE        pRootSignature;
+		CD3DX12_PIPELINE_STATE_STREAM_INPUT_LAYOUT          InputLayout;
 		CD3DX12_PIPELINE_STATE_STREAM_PRIMITIVE_TOPOLOGY    PrimitiveTopologyType;
 		CD3DX12_PIPELINE_STATE_STREAM_VS                    VS;
 		CD3DX12_PIPELINE_STATE_STREAM_PS                    PS;
@@ -266,9 +279,10 @@ void DirectXContext::CreateTrianglePipline() {
 	}psoStream;
 
 	psoStream.pRootSignature = m_rootSignature.Get();
+	psoStream.InputLayout = { inputElements, _countof(inputElements) };
 	psoStream.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-	psoStream.VS = D3D12_SHADER_BYTECODE{ vsBlob->GetBufferPointer(), vsBlob->GetBufferSize()};
-	psoStream.PS = D3D12_SHADER_BYTECODE{ psBlob->GetBufferPointer(), psBlob->GetBufferSize()};
+	psoStream.VS = D3D12_SHADER_BYTECODE{ vsBlob->GetBufferPointer(), vsBlob->GetBufferSize() };
+	psoStream.PS = D3D12_SHADER_BYTECODE{ psBlob->GetBufferPointer(), psBlob->GetBufferSize() };
 	psoStream.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
 	psoStream.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
 	psoStream.DepthStencilState = depthDesc;
@@ -282,7 +296,107 @@ void DirectXContext::CreateTrianglePipline() {
 	ThrowIfFailed(m_device->CreatePipelineState(&streamDesc, IID_PPV_ARGS(&m_trianglePSO)));
 }
 
-Microsoft::WRL::ComPtr<IDxcBlob> DirectXContext::CompileShader(const std::wstring & relativePath, const wchar_t* entryPoint, const wchar_t* target)
+void DirectXContext::CreateGeomentryBuffer() {
+
+	const Vertex vertices[] = {
+	{ { -0.5f,  0.5f, 0.0f },{ 1.0f, 0.2f, 0.2f } }, // 0: Top-left (Red)
+		{ { 0.5f,  0.5f, 0.0f },{ 0.2f, 1.0f, 0.2f } }, // 1: Top-right (Green)
+		{ { 0.5f, -0.5f, 0.0f },{ 0.2f, 0.4f, 1.0f } }, // 2: Bottom-right (Blue)
+		{ { -0.5f, -0.5f, 0.0f },{ 1.0f, 0.9f, 0.2f } }, // 3: Bottom-left (Yellow)
+	};
+
+	const uint32_t indices[] = {
+		0, 1, 2, // Upper-right triangle (CW)
+		0, 2, 3, // Lower-left triangle (CW)
+	};
+	m_indexCount = _countof(indices);
+
+	const UINT64 vbSize = sizeof(vertices);
+	const UINT64 ibSize = sizeof(indices);
+
+	D3D12MA::ALLOCATION_DESC defaultAllocDesc = {};
+	defaultAllocDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+
+	D3D12MA::ALLOCATION_DESC uploadAllocDesc = {};
+	uploadAllocDesc.HeapType = D3D12_HEAP_TYPE_UPLOAD;
+
+	const CD3DX12_RESOURCE_DESC1 vbDesc = CD3DX12_RESOURCE_DESC1::Buffer(vbSize);
+	const CD3DX12_RESOURCE_DESC1 ibDesc = CD3DX12_RESOURCE_DESC1::Buffer(ibSize);
+
+	ThrowIfFailed(m_allocator->CreateResource3(
+		&defaultAllocDesc, &vbDesc, D3D12_BARRIER_LAYOUT_UNDEFINED, 
+		nullptr, 0, nullptr, &m_vertexAllocation, IID_PPV_ARGS(&m_vertexBuffer)));
+
+	ThrowIfFailed(m_allocator->CreateResource3(
+		&defaultAllocDesc, &ibDesc, D3D12_BARRIER_LAYOUT_UNDEFINED,
+		nullptr, 0, nullptr, &m_indexAllocation, IID_PPV_ARGS(&m_indexBuffer)));
+
+	// 2. Allocate temporary CPU-writable (UPLOAD) staging buffers
+	ComPtr<D3D12MA::Allocation> vbUploadAlloc;
+	ComPtr<ID3D12Resource> vbUploadBuffer;
+	ThrowIfFailed(m_allocator->CreateResource3(
+		&uploadAllocDesc, &vbDesc, D3D12_BARRIER_LAYOUT_UNDEFINED,
+		nullptr, 0, nullptr, &vbUploadAlloc, IID_PPV_ARGS(&vbUploadBuffer)));
+
+	ComPtr<D3D12MA::Allocation> ibUploadAlloc;
+	ComPtr<ID3D12Resource> ibUploadBuffer;
+	ThrowIfFailed(m_allocator->CreateResource3(
+		&uploadAllocDesc, &ibDesc, D3D12_BARRIER_LAYOUT_UNDEFINED,
+		nullptr, 0, nullptr, &ibUploadAlloc, IID_PPV_ARGS(&ibUploadBuffer)));
+
+	const D3D12_RANGE noReadRange = { 0,0 };
+	void* mapped = nullptr;
+
+	ThrowIfFailed(vbUploadBuffer->Map(0, &noReadRange, &mapped));
+	std::memcpy(mapped, vertices, static_cast<size_t>(vbSize));
+	vbUploadBuffer->Unmap(0, nullptr);
+
+	ThrowIfFailed(ibUploadBuffer->Map(0, &noReadRange, &mapped));
+	std::memcpy(mapped, indices, static_cast<size_t>(ibSize));
+	ibUploadBuffer->Unmap(0, nullptr);
+
+	ThrowIfFailed(m_commandAllocators[m_frameIndex]->Reset());
+	ThrowIfFailed(m_commandList->Reset(m_commandAllocators[m_frameIndex].Get(), nullptr));
+
+	//Copying from staging buffer to GPU memory.
+	m_commandList->CopyBufferRegion(m_vertexBuffer.Get(), 0, vbUploadBuffer.Get(), 0, vbSize);
+	m_commandList->CopyBufferRegion(m_indexBuffer.Get(), 0, ibUploadBuffer.Get(), 0, ibSize);
+
+	const CD3DX12_BUFFER_BARRIER bufferBarriers[] = {
+		CD3DX12_BUFFER_BARRIER(
+			D3D12_BARRIER_SYNC_COPY,
+			D3D12_BARRIER_SYNC_VERTEX_SHADING,
+			D3D12_BARRIER_ACCESS_COPY_DEST,
+			D3D12_BARRIER_ACCESS_VERTEX_BUFFER,
+			m_vertexBuffer.Get()),
+		CD3DX12_BUFFER_BARRIER(
+			D3D12_BARRIER_SYNC_COPY,
+			D3D12_BARRIER_SYNC_INDEX_INPUT,
+			D3D12_BARRIER_ACCESS_COPY_DEST,
+			D3D12_BARRIER_ACCESS_INDEX_BUFFER,
+			m_indexBuffer.Get()),
+	};
+
+	const CD3DX12_BARRIER_GROUP barrierGroup(_countof(bufferBarriers), bufferBarriers);
+	m_commandList->Barrier(1, &barrierGroup);
+
+	ThrowIfFailed(m_commandList->Close());
+	ID3D12CommandList* lists[] = { m_commandList.Get() };
+	m_commandQueue->ExecuteCommandLists(1, lists);
+
+	WaitForGPU();
+
+	m_vertexBufferView.BufferLocation = m_vertexBuffer->GetGPUVirtualAddress();
+	m_vertexBufferView.SizeInBytes = static_cast<UINT>(vbSize);
+	m_vertexBufferView.StrideInBytes = sizeof(Vertex);
+
+	m_indexBufferView.BufferLocation = m_indexBuffer->GetGPUVirtualAddress();
+	m_indexBufferView.SizeInBytes = static_cast<UINT>(ibSize);
+	m_indexBufferView.Format = DXGI_FORMAT_R32_UINT;
+
+}
+
+Microsoft::WRL::ComPtr<IDxcBlob> DirectXContext::CompileShader(const std::wstring& relativePath, const wchar_t* entryPoint, const wchar_t* target)
 {
 	wchar_t exePath[MAX_PATH] = {};
 	GetModuleFileNameW(nullptr, exePath, MAX_PATH);
@@ -301,7 +415,7 @@ Microsoft::WRL::ComPtr<IDxcBlob> DirectXContext::CompileShader(const std::wstrin
 
 	BOOL encodingKnow = FALSE;
 	UINT32 codePage = DXC_CP_ACP;
-	ThrowIfFailed(sourceBlob->GetEncoding(&encodingKnow,&codePage));
+	ThrowIfFailed(sourceBlob->GetEncoding(&encodingKnow, &codePage));
 
 	DxcBuffer sourceBuffer = {};
 	sourceBuffer.Ptr = sourceBlob->GetBufferPointer();

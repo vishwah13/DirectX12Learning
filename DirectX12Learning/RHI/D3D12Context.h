@@ -33,6 +33,12 @@ inline void ThrowIfFailed(HRESULT hr)
 	}
 }
 
+struct Vertex
+{
+	DirectX::XMFLOAT3 Position;
+	DirectX::XMFLOAT3 Color;
+};
+
 class DirectXContext
 {
 public:
@@ -48,6 +54,7 @@ private:
 
 	void CreateRootSignature();
 	void CreateTrianglePipline();
+	void CreateGeomentryBuffer();
 
 	Microsoft::WRL::ComPtr<IDxcBlob> CompileShader(
 	const std::wstring& relativePath,
@@ -57,9 +64,6 @@ private:
 	uint32_t m_width = 0;
 	uint32_t m_height = 0;
 	uint32_t m_rtvDescriptorSize = 0;
-
-	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_trianglePSO;
 
 	Microsoft::WRL::ComPtr<IDXGIFactory7> m_factory;
 	Microsoft::WRL::ComPtr<IDXGIAdapter4> m_adapter;
@@ -79,4 +83,15 @@ private:
 	uint64_t m_nextFenceValue = 1;
 	HANDLE m_fenceEvent = nullptr;
 	uint32_t m_frameIndex = 0;
+
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_trianglePSO;
+
+	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_vertexAllocation;
+	Microsoft::WRL::ComPtr<ID3D12Resource> m_vertexBuffer;
+	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_indexAllocation;
+	Microsoft::WRL::ComPtr<ID3D12Resource> m_indexBuffer;
+	D3D12_VERTEX_BUFFER_VIEW m_vertexBufferView = {};
+	D3D12_INDEX_BUFFER_VIEW m_indexBufferView = {};
+	uint32_t m_indexCount = 0;
 };

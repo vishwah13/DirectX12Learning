@@ -1,3 +1,9 @@
+struct VSInput
+{
+    float3 position : POSITION;
+    float3 color : COLOR;
+};
+
 struct VSOutput
 {
     float4 position : SV_Position;
@@ -18,11 +24,11 @@ static const float3 kColor[3] =
     float3(0.2f, 0.4f, 1.0f), // Blue
 };
 
-VSOutput VSMain(uint vertexId : SV_VertexID)
+VSOutput VSMain(VSInput input)
 {
     VSOutput output;
-    output.position = float4(kPositions[vertexId], 0.0f, 1.0f);
-    output.color = kColor[vertexId];
+    output.position = float4(input.position, 1.0f);
+    output.color = input.color;
     return output;
 }
 
