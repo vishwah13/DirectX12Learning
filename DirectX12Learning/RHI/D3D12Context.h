@@ -56,8 +56,8 @@ private:
 	void WaitForGPU();
 
 	void CreateRootSignature();
-	void CreateTrianglePipline();
-	void CreateGeomentryBuffer();
+	void CreateTrianglePipeline();
+	void CreateGeometryBuffers();
 
 	Microsoft::WRL::ComPtr<IDxcBlob> CompileShader(
 	const std::wstring& relativePath,

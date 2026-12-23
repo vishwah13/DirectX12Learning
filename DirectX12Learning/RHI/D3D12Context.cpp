@@ -90,8 +90,8 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 	m_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
 	CreateRootSignature();
-	CreateTrianglePipline();
-	CreateGeomentryBuffer();
+	CreateTrianglePipeline();
+	CreateGeometryBuffers();
 }
 
 void DirectXContext::CreateBackBufferRTVs() {
@@ -257,7 +257,7 @@ void DirectXContext::CreateRootSignature() {
 		IID_PPV_ARGS(&m_rootSignature)));
 }
 
-void DirectXContext::CreateTrianglePipline() {
+void DirectXContext::CreateTrianglePipeline() {
 	ComPtr<IDxcBlob> vsBlob = CompileShader(L"Shaders/Triangle.hlsl", L"VSMain", L"vs_6_6");
 	ComPtr<IDxcBlob> psBlob = CompileShader(L"Shaders/Triangle.hlsl", L"PSMain", L"ps_6_6");
 
@@ -308,7 +308,7 @@ void DirectXContext::CreateTrianglePipline() {
 	ThrowIfFailed(m_device->CreatePipelineState(&streamDesc, IID_PPV_ARGS(&m_trianglePSO)));
 }
 
-void DirectXContext::CreateGeomentryBuffer() {
+void DirectXContext::CreateGeometryBuffers() {
 
 	const Vertex vertices[] = {
 	{ { -0.5f,  0.5f, 0.0f },{ 1.0f, 0.2f, 0.2f } }, // 0: Top-left (Red)
@@ -425,14 +425,14 @@ Microsoft::WRL::ComPtr<IDxcBlob> DirectXContext::CompileShader(const std::wstrin
 	ComPtr<IDxcBlobEncoding> sourceBlob;
 	ThrowIfFailed(utils->LoadFile(shaderPath.c_str(), nullptr, &sourceBlob));
 
-	BOOL encodingKnow = FALSE;
+	BOOL encodingKnown = FALSE;
 	UINT32 codePage = DXC_CP_ACP;
-	ThrowIfFailed(sourceBlob->GetEncoding(&encodingKnow, &codePage));
+	ThrowIfFailed(sourceBlob->GetEncoding(&encodingKnown, &codePage));
 
 	DxcBuffer sourceBuffer = {};
 	sourceBuffer.Ptr = sourceBlob->GetBufferPointer();
 	sourceBuffer.Size = sourceBlob->GetBufferSize();
-	sourceBuffer.Encoding = encodingKnow ? codePage : DXC_CP_UTF8;
+	sourceBuffer.Encoding = encodingKnown ? codePage : DXC_CP_UTF8;
 
 	std::vector<const wchar_t*> args = {
 	L"-E", entryPoint,
