@@ -80,6 +80,13 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 
 	CreateBackBufferRTVs();
 
+	D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc = {};
+	dsvHeapDesc.NumDescriptors = 1;
+	dsvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+	ThrowIfFailed(m_device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&m_dsvHeap)));
+
+	CreateDepthBuffer();
+
 	for (uint32_t i = 0; i < FrameCount; ++i) {
 		ThrowIfFailed(m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&m_commandAllocators[i])));
 	}
@@ -133,6 +140,7 @@ void DirectXContext::Resize(uint32_t width, uint32_t height) {
 	m_height = height;
 	m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
 	CreateBackBufferRTVs();
+	CreateDepthBuffer();
 }
 
 void DirectXContext::RenderFrame(const float clearColor[4]) {
@@ -163,10 +171,12 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 	// Clear back buffer
 	CD3DX12_CPU_DESCRIPTOR_HANDLE rtvHandle(
 		m_rtvHeap->GetCPUDescriptorHandleForHeapStart(), m_frameIndex, m_rtvDescriptorSize);
+	const D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_dsvHeap->GetCPUDescriptorHandleForHeapStart();
 	m_commandList->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
+	m_commandList->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
 
 	// Bind render target + pipeline + dynamic state + draw
-	m_commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+	m_commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, &dsvHandle);
 	m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
 	m_commandList->SetPipelineState(m_trianglePSO.Get());
 
@@ -181,12 +191,29 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 		static_cast<LONG>(m_width),
 		static_cast<LONG>(m_height)
 	};
+
 	m_commandList->RSSetViewports(1, &viewport);
 	m_commandList->RSSetScissorRects(1, &scissorRect);
 
 	m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	m_commandList->IASetVertexBuffers(0,1, &m_vertexBufferView);
+
+	m_commandList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
 	m_commandList->IASetIndexBuffer(&m_indexBufferView);
+
+	const float t = std::chrono::duration<float>(
+		std::chrono::steady_clock::now() - m_startTime).count();
+	const float aspect = static_cast<float>(m_width) / static_cast<float>(m_height);
+
+	using DirectX::SimpleMath::Matrix;
+	using DirectX::SimpleMath::Vector3;
+
+
+	const Matrix world = Matrix::CreateRotationY(t) * Matrix::CreateRotationX(t * 0.6f);
+	const Matrix view = Matrix::CreateLookAt(Vector3(0.0f, 1.5f, 3.0f), Vector3::Zero, Vector3::Up);
+	const Matrix proj = Matrix::CreatePerspectiveFieldOfView(DirectX::XM_PIDIV4, aspect, 0.1f, 100.0f);
+	const Matrix mvp = world * view * proj;
+	m_commandList->SetGraphicsRoot32BitConstants(0, 16, &mvp, 0);
+
 	m_commandList->DrawIndexedInstanced(m_indexCount, 1, 0, 0, 0);
 
 	// Enhanced Barrier RENDER_TARGET to PRESENT
@@ -226,16 +253,20 @@ void DirectXContext::WaitForGPU() {
 
 void DirectXContext::CreateRootSignature() {
 
+	CD3DX12_ROOT_PARAMETER1 rootParams[1] = {};
+	rootParams[0].InitAsConstants(16, 0, 0, D3D12_SHADER_VISIBILITY_VERTEX);
+
 	const D3D12_ROOT_SIGNATURE_FLAGS flags =
 		D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS |
+		D3D12_ROOT_SIGNATURE_FLAG_DENY_PIXEL_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_AMPLIFICATION_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_MESH_SHADER_ROOT_ACCESS;
 
 	CD3DX12_VERSIONED_ROOT_SIGNATURE_DESC rsDesc;
-	rsDesc.Init_1_1(0, nullptr, 0, nullptr, flags);
+	rsDesc.Init_1_1(_countof(rootParams), rootParams, 0, nullptr, flags);
 
 	ComPtr<ID3DBlob> serializedRS;
 	ComPtr<ID3DBlob> errorBlob;
@@ -262,8 +293,6 @@ void DirectXContext::CreateTrianglePipeline() {
 	ComPtr<IDxcBlob> psBlob = CompileShader(L"Shaders/Triangle.hlsl", L"PSMain", L"ps_6_6");
 
 	CD3DX12_DEPTH_STENCIL_DESC depthDesc(D3D12_DEFAULT);
-	depthDesc.DepthEnable = FALSE;
-	depthDesc.StencilEnable = FALSE;
 
 	D3D12_RT_FORMAT_ARRAY rtvFormats = {};
 	rtvFormats.NumRenderTargets = 1;
@@ -286,6 +315,7 @@ void DirectXContext::CreateTrianglePipeline() {
 		CD3DX12_PIPELINE_STATE_STREAM_RASTERIZER            RasterizerState;
 		CD3DX12_PIPELINE_STATE_STREAM_BLEND_DESC            BlendState;
 		CD3DX12_PIPELINE_STATE_STREAM_DEPTH_STENCIL         DepthStencilState;
+		CD3DX12_PIPELINE_STATE_STREAM_DEPTH_STENCIL_FORMAT DSVFormat;
 		CD3DX12_PIPELINE_STATE_STREAM_RENDER_TARGET_FORMATS RTVFormats;
 		CD3DX12_PIPELINE_STATE_STREAM_SAMPLE_DESC           SampleDesc;
 	}psoStream;
@@ -298,6 +328,7 @@ void DirectXContext::CreateTrianglePipeline() {
 	psoStream.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
 	psoStream.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
 	psoStream.DepthStencilState = depthDesc;
+	psoStream.DSVFormat = DXGI_FORMAT_D32_FLOAT;
 	psoStream.RTVFormats = rtvFormats;
 	psoStream.SampleDesc = DXGI_SAMPLE_DESC{ 1, 0 };
 
@@ -311,16 +342,33 @@ void DirectXContext::CreateTrianglePipeline() {
 void DirectXContext::CreateGeometryBuffers() {
 
 	const Vertex vertices[] = {
-	{ { -0.5f,  0.5f, 0.0f },{ 1.0f, 0.2f, 0.2f } }, // 0: Top-left (Red)
-		{ { 0.5f,  0.5f, 0.0f },{ 0.2f, 1.0f, 0.2f } }, // 1: Top-right (Green)
-		{ { 0.5f, -0.5f, 0.0f },{ 0.2f, 0.4f, 1.0f } }, // 2: Bottom-right (Blue)
-		{ { -0.5f, -0.5f, 0.0f },{ 1.0f, 0.9f, 0.2f } }, // 3: Bottom-left (Yellow)
+		// Front face (z = +0.5)
+		{ { -0.5f,  0.5f,  0.5f },{ 1.0f, 0.2f, 0.2f } }, // 0: Front Top-Left
+		{ { 0.5f,  0.5f,  0.5f },{ 0.2f, 1.0f, 0.2f } }, // 1: Front Top-Right
+		{ { 0.5f, -0.5f,  0.5f },{ 0.2f, 0.4f, 1.0f } }, // 2: Front Bottom-Right
+		{ { -0.5f, -0.5f,  0.5f },{ 1.0f, 0.9f, 0.2f } }, // 3: Front Bottom-Left
+		// Back face (z = -0.5)
+		{ { -0.5f,  0.5f, -0.5f },{ 1.0f, 0.2f, 1.0f } }, // 4: Back Top-Left
+		{ { 0.5f,  0.5f, -0.5f },{ 0.2f, 1.0f, 1.0f } }, // 5: Back Top-Right
+		{ { 0.5f, -0.5f, -0.5f },{ 1.0f, 0.6f, 0.2f } }, // 6: Back Bottom-Right
+		{ { -0.5f, -0.5f, -0.5f },{ 0.9f, 0.9f, 0.9f } }, // 7: Back Bottom-Left
 	};
 
 	const uint32_t indices[] = {
-		0, 1, 2, // Upper-right triangle (CW)
-		0, 2, 3, // Lower-left triangle (CW)
+		// Front (+Z)
+		0, 1, 2,  0, 2, 3,
+		// Back (-Z)
+		5, 4, 7,  5, 7, 6,
+		// Right (+X)
+		1, 5, 6,  1, 6, 2,
+		// Left (-X)
+		4, 0, 3,  4, 3, 7,
+		// Top (+Y)
+		4, 5, 1,  4, 1, 0,
+		// Bottom (-Y)
+		3, 2, 6,  3, 6, 7,
 	};
+
 	m_indexCount = static_cast<uint32_t>(_countof(indices));
 
 	const UINT64 vbSize = sizeof(vertices);
@@ -336,7 +384,7 @@ void DirectXContext::CreateGeometryBuffers() {
 	const CD3DX12_RESOURCE_DESC1 ibDesc = CD3DX12_RESOURCE_DESC1::Buffer(ibSize);
 
 	ThrowIfFailed(m_allocator->CreateResource3(
-		&defaultAllocDesc, &vbDesc, D3D12_BARRIER_LAYOUT_UNDEFINED, 
+		&defaultAllocDesc, &vbDesc, D3D12_BARRIER_LAYOUT_UNDEFINED,
 		nullptr, 0, nullptr, &m_vertexAllocation, IID_PPV_ARGS(&m_vertexBuffer)));
 
 	ThrowIfFailed(m_allocator->CreateResource3(
@@ -408,8 +456,35 @@ void DirectXContext::CreateGeometryBuffers() {
 
 }
 
-Microsoft::WRL::ComPtr<IDxcBlob> DirectXContext::CompileShader(const std::wstring& relativePath, const wchar_t* entryPoint, const wchar_t* target)
-{
+void DirectXContext::CreateDepthBuffer() {
+
+	m_depthBuffer.Reset();
+	m_depthAllocation.Reset();
+
+	D3D12MA::ALLOCATION_DESC allocDesc = {};
+	allocDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+
+	const CD3DX12_RESOURCE_DESC1 depthDesc = CD3DX12_RESOURCE_DESC1::Tex2D(
+		DXGI_FORMAT_D32_FLOAT,
+		m_width,
+		m_height,
+		1, // arraySize
+		1, // mipLevels
+		1, // sampleCount
+		0, // sampleQuality
+		D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+
+	D3D12_CLEAR_VALUE clearValue = {};
+	clearValue.Format = DXGI_FORMAT_D32_FLOAT;
+	clearValue.DepthStencil.Depth = 1.0f;
+	clearValue.DepthStencil.Stencil = 0;
+
+	ThrowIfFailed(m_allocator->CreateResource3(&allocDesc, &depthDesc, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, &clearValue, 0, nullptr, &m_depthAllocation, IID_PPV_ARGS(&m_depthBuffer)));
+
+	m_device->CreateDepthStencilView(m_depthBuffer.Get(), nullptr, m_dsvHeap->GetCPUDescriptorHandleForHeapStart());
+}
+
+Microsoft::WRL::ComPtr<IDxcBlob> DirectXContext::CompileShader(const std::wstring& relativePath, const wchar_t* entryPoint, const wchar_t* target) {
 	wchar_t exePath[MAX_PATH] = {};
 	GetModuleFileNameW(nullptr, exePath, MAX_PATH);
 	const std::filesystem::path shaderPath = std::filesystem::path(exePath).parent_path() / relativePath;

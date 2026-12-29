@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <cstdio>
+#include <chrono>
 
 
 inline void ThrowIfFailed(HRESULT hr)
@@ -58,6 +59,7 @@ private:
 	void CreateRootSignature();
 	void CreateTrianglePipeline();
 	void CreateGeometryBuffers();
+	void CreateDepthBuffer();
 
 	Microsoft::WRL::ComPtr<IDxcBlob> CompileShader(
 	const std::wstring& relativePath,
@@ -72,6 +74,10 @@ private:
 	Microsoft::WRL::ComPtr<IDXGIAdapter4> m_adapter;
 	Microsoft::WRL::ComPtr<ID3D12Device17> m_device;
 	Microsoft::WRL::ComPtr<D3D12MA::Allocator> m_allocator;
+
+	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_dsvHeap;
+	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_depthAllocation;
+	Microsoft::WRL::ComPtr<ID3D12Resource> m_depthBuffer;
 
 	Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_commandQueue;
 	Microsoft::WRL::ComPtr<IDXGISwapChain4> m_swapChain;
@@ -97,4 +103,6 @@ private:
 	D3D12_VERTEX_BUFFER_VIEW m_vertexBufferView = {};
 	D3D12_INDEX_BUFFER_VIEW m_indexBufferView = {};
 	uint32_t m_indexCount = 0;
+
+	std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
 };
