@@ -99,6 +99,7 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 	CreateRootSignature();
 	CreateTrianglePipeline();
 	CreateGeometryBuffers();
+	CreateTexture();
 }
 
 void DirectXContext::CreateBackBufferRTVs() {
@@ -213,7 +214,9 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 	const Matrix proj = Matrix::CreatePerspectiveFieldOfView(DirectX::XM_PIDIV4, aspect, 0.1f, 100.0f);
 	const Matrix mvp = world * view * proj;
 	m_commandList->SetGraphicsRoot32BitConstants(0, 16, &mvp, 0);
-
+	ID3D12DescriptorHeap* heaps[] = { m_srvHeap.Get() };
+	m_commandList->SetDescriptorHeaps(1, heaps);
+	m_commandList->SetGraphicsRootDescriptorTable(1, m_srvHeap->GetGPUDescriptorHandleForHeapStart());
 	m_commandList->DrawIndexedInstanced(m_indexCount, 1, 0, 0, 0);
 
 	// Enhanced Barrier RENDER_TARGET to PRESENT
@@ -253,20 +256,37 @@ void DirectXContext::WaitForGPU() {
 
 void DirectXContext::CreateRootSignature() {
 
-	CD3DX12_ROOT_PARAMETER1 rootParams[1] = {};
+	// srv = Shader Resource View(read-only descriptor (view) that tells a shader how to read a GPU resource usually a texture).
+	CD3DX12_DESCRIPTOR_RANGE1 srvRange = {};
+
+	srvRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC);
+
+	CD3DX12_ROOT_PARAMETER1 rootParams[2] = {};
 	rootParams[0].InitAsConstants(16, 0, 0, D3D12_SHADER_VISIBILITY_VERTEX);
+	rootParams[1].InitAsDescriptorTable(1, &srvRange, D3D12_SHADER_VISIBILITY_PIXEL);
+
+	const CD3DX12_STATIC_SAMPLER_DESC staticSampler(
+		0, // ShaderRegister (s0)
+		D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+		D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+		D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+		D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+		0.0f, 16,
+		D3D12_COMPARISON_FUNC_LESS_EQUAL,
+		D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE,
+		0.0f, D3D12_FLOAT32_MAX,
+		D3D12_SHADER_VISIBILITY_PIXEL);
 
 	const D3D12_ROOT_SIGNATURE_FLAGS flags =
 		D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS |
-		D3D12_ROOT_SIGNATURE_FLAG_DENY_PIXEL_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_AMPLIFICATION_SHADER_ROOT_ACCESS |
 		D3D12_ROOT_SIGNATURE_FLAG_DENY_MESH_SHADER_ROOT_ACCESS;
 
 	CD3DX12_VERSIONED_ROOT_SIGNATURE_DESC rsDesc;
-	rsDesc.Init_1_1(_countof(rootParams), rootParams, 0, nullptr, flags);
+	rsDesc.Init_1_1(_countof(rootParams), rootParams, 1, &staticSampler, flags);
 
 	ComPtr<ID3DBlob> serializedRS;
 	ComPtr<ID3DBlob> errorBlob;
@@ -301,7 +321,7 @@ void DirectXContext::CreateTrianglePipeline() {
 	const D3D12_INPUT_ELEMENT_DESC inputElements[] = {
 			{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
 			  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-			{ "COLOR",    0, DXGI_FORMAT_R32G32B32_FLOAT, 0, D3D12_APPEND_ALIGNED_ELEMENT,
+			{ "TEXCOORD",    0, DXGI_FORMAT_R32G32_FLOAT, 0, D3D12_APPEND_ALIGNED_ELEMENT,
 			  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
 	};
 
@@ -342,31 +362,45 @@ void DirectXContext::CreateTrianglePipeline() {
 void DirectXContext::CreateGeometryBuffers() {
 
 	const Vertex vertices[] = {
-		// Front face (z = +0.5)
-		{ { -0.5f,  0.5f,  0.5f },{ 1.0f, 0.2f, 0.2f } }, // 0: Front Top-Left
-		{ { 0.5f,  0.5f,  0.5f },{ 0.2f, 1.0f, 0.2f } }, // 1: Front Top-Right
-		{ { 0.5f, -0.5f,  0.5f },{ 0.2f, 0.4f, 1.0f } }, // 2: Front Bottom-Right
-		{ { -0.5f, -0.5f,  0.5f },{ 1.0f, 0.9f, 0.2f } }, // 3: Front Bottom-Left
-		// Back face (z = -0.5)
-		{ { -0.5f,  0.5f, -0.5f },{ 1.0f, 0.2f, 1.0f } }, // 4: Back Top-Left
-		{ { 0.5f,  0.5f, -0.5f },{ 0.2f, 1.0f, 1.0f } }, // 5: Back Top-Right
-		{ { 0.5f, -0.5f, -0.5f },{ 1.0f, 0.6f, 0.2f } }, // 6: Back Bottom-Right
-		{ { -0.5f, -0.5f, -0.5f },{ 0.9f, 0.9f, 0.9f } }, // 7: Back Bottom-Left
+		// Front (+Z)
+		{ { -0.5f,  0.5f,  0.5f },{ 0.0f, 0.0f } },
+		{ { 0.5f,  0.5f,  0.5f },{ 1.0f, 0.0f } },
+		{ { 0.5f, -0.5f,  0.5f },{ 1.0f, 1.0f } },
+		{ { -0.5f, -0.5f,  0.5f },{ 0.0f, 1.0f } },
+		// Back (-Z)
+		{ { 0.5f,  0.5f, -0.5f },{ 0.0f, 0.0f } },
+		{ { -0.5f,  0.5f, -0.5f },{ 1.0f, 0.0f } },
+		{ { -0.5f, -0.5f, -0.5f },{ 1.0f, 1.0f } },
+		{ { 0.5f, -0.5f, -0.5f },{ 0.0f, 1.0f } },
+		// Right (+X)
+		{ { 0.5f,  0.5f,  0.5f },{ 0.0f, 0.0f } },
+		{ { 0.5f,  0.5f, -0.5f },{ 1.0f, 0.0f } },
+		{ { 0.5f, -0.5f, -0.5f },{ 1.0f, 1.0f } },
+		{ { 0.5f, -0.5f,  0.5f },{ 0.0f, 1.0f } },
+		// Left (-X)
+		{ { -0.5f,  0.5f, -0.5f },{ 0.0f, 0.0f } },
+		{ { -0.5f,  0.5f,  0.5f },{ 1.0f, 0.0f } },
+		{ { -0.5f, -0.5f,  0.5f },{ 1.0f, 1.0f } },
+		{ { -0.5f, -0.5f, -0.5f },{ 0.0f, 1.0f } },
+		// Top (+Y)
+		{ { -0.5f,  0.5f, -0.5f },{ 0.0f, 0.0f } },
+		{ { 0.5f,  0.5f, -0.5f },{ 1.0f, 0.0f } },
+		{ { 0.5f,  0.5f,  0.5f },{ 1.0f, 1.0f } },
+		{ { -0.5f,  0.5f,  0.5f },{ 0.0f, 1.0f } },
+		// Bottom (-Y)
+		{ { -0.5f, -0.5f,  0.5f },{ 0.0f, 0.0f } },
+		{ { 0.5f, -0.5f,  0.5f },{ 1.0f, 0.0f } },
+		{ { 0.5f, -0.5f, -0.5f },{ 1.0f, 1.0f } },
+		{ { -0.5f, -0.5f, -0.5f },{ 0.0f, 1.0f } },
 	};
 
 	const uint32_t indices[] = {
-		// Front (+Z)
-		0, 1, 2,  0, 2, 3,
-		// Back (-Z)
-		5, 4, 7,  5, 7, 6,
-		// Right (+X)
-		1, 5, 6,  1, 6, 2,
-		// Left (-X)
-		4, 0, 3,  4, 3, 7,
-		// Top (+Y)
-		4, 5, 1,  4, 1, 0,
-		// Bottom (-Y)
-		3, 2, 6,  3, 6, 7,
+		 0,  1,  2,   0,  2,  3, // Front
+		 4,  5,  6,   4,  6,  7, // Back
+		 8,  9, 10,   8, 10, 11, // Right
+		12, 13, 14,  12, 14, 15, // Left
+		16, 17, 18,  16, 18, 19, // Top
+		20, 21, 22,  20, 22, 23, // Bottom
 	};
 
 	m_indexCount = static_cast<uint32_t>(_countof(indices));
@@ -482,6 +516,120 @@ void DirectXContext::CreateDepthBuffer() {
 	ThrowIfFailed(m_allocator->CreateResource3(&allocDesc, &depthDesc, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, &clearValue, 0, nullptr, &m_depthAllocation, IID_PPV_ARGS(&m_depthBuffer)));
 
 	m_device->CreateDepthStencilView(m_depthBuffer.Get(), nullptr, m_dsvHeap->GetCPUDescriptorHandleForHeapStart());
+}
+
+void DirectXContext::CreateTexture() {
+	D3D12_DESCRIPTOR_HEAP_DESC srvHeapDesc = {};
+	srvHeapDesc.NumDescriptors = 1;
+	srvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+	srvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+	ThrowIfFailed(m_device->CreateDescriptorHeap(&srvHeapDesc, IID_PPV_ARGS(&m_srvHeap)));
+
+	// Generating a procedural 256x256 RGBA8 checkerboard texture on the CPU
+	constexpr UINT texWidth = 256;
+	constexpr UINT texHeight = 256;
+	constexpr UINT bytesPerPixel = 4;
+	std::vector<uint8_t> pixels(texWidth * texHeight * bytesPerPixel);
+
+	for (UINT y = 0; y < texHeight; ++y)
+	{
+		for (UINT x = 0; x < texWidth; ++x)
+		{
+			const bool isLight = ((x / 32) + (y / 32)) % 2 == 0;
+			const size_t idx = (y * texWidth + x) * bytesPerPixel;
+			pixels[idx + 0] = isLight ? 240 : 40;  // R
+			pixels[idx + 1] = isLight ? 240 : 120; // G
+			pixels[idx + 2] = isLight ? 245 : 220; // B
+			pixels[idx + 3] = 255;                 // A
+		}
+	}
+
+	const CD3DX12_RESOURCE_DESC1 texDesc = CD3DX12_RESOURCE_DESC1::Tex2D(DXGI_FORMAT_R8G8B8A8_UNORM, texWidth, texHeight, 1, 1);
+
+	D3D12MA::ALLOCATION_DESC defaultAllocaDesc = {};
+	defaultAllocaDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+
+	ThrowIfFailed(m_allocator->CreateResource3(&defaultAllocaDesc, &texDesc, D3D12_BARRIER_LAYOUT_COPY_DEST, nullptr, 0, nullptr, &m_textureAllocation, IID_PPV_ARGS(&m_texture)));
+
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+	UINT numRows = 0;
+	UINT64 rowSizeInBytes = 0;
+	UINT64 uploadBufferSize = 0;
+	m_device->GetCopyableFootprints1(
+		&texDesc, 0, 1, 0,
+		&footprint, &numRows, &rowSizeInBytes, &uploadBufferSize);
+
+	D3D12MA::ALLOCATION_DESC uploadAllocDesc = {};
+	uploadAllocDesc.HeapType = D3D12_HEAP_TYPE_UPLOAD;
+	const CD3DX12_RESOURCE_DESC1 uploadDesc = CD3DX12_RESOURCE_DESC1::Buffer(uploadBufferSize);
+
+	ComPtr<D3D12MA::Allocation> uploadAlloc = {};
+	ComPtr<ID3D12Resource> uploadBuffer;
+	ThrowIfFailed(m_allocator->CreateResource3(
+		&uploadAllocDesc,
+		&uploadDesc,
+		D3D12_BARRIER_LAYOUT_UNDEFINED,
+		nullptr, 0, nullptr,
+		&uploadAlloc,
+		IID_PPV_ARGS(&uploadBuffer)));
+
+	const D3D12_RANGE noReadRange = { 0, 0 };
+	uint8_t* mapped = nullptr;
+	ThrowIfFailed(uploadBuffer->Map(0, &noReadRange, reinterpret_cast<void**>(&mapped)));
+
+	const UINT srcRowPitch = texWidth * bytesPerPixel;
+	for (UINT row = 0; row < numRows; ++row)
+	{
+		std::memcpy(
+			mapped + footprint.Offset + row * footprint.Footprint.RowPitch,
+			pixels.data() + row * srcRowPitch,
+			static_cast<size_t>(rowSizeInBytes));
+	}
+	uploadBuffer->Unmap(0, nullptr);
+
+	ThrowIfFailed(m_commandAllocators[m_frameIndex]->Reset());
+	ThrowIfFailed(m_commandList->Reset(m_commandAllocators[m_frameIndex].Get(), nullptr));
+
+	D3D12_TEXTURE_COPY_LOCATION dstLoc = {};
+	dstLoc.pResource = m_texture.Get();
+	dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	dstLoc.SubresourceIndex = 0;
+
+	D3D12_TEXTURE_COPY_LOCATION srcLoc = {};
+	srcLoc.pResource = uploadBuffer.Get();
+	srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+	srcLoc.PlacedFootprint = footprint;
+
+	m_commandList->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+
+	const CD3DX12_TEXTURE_BARRIER toShaderResource(
+		D3D12_BARRIER_SYNC_COPY,
+		D3D12_BARRIER_SYNC_PIXEL_SHADING,
+		D3D12_BARRIER_ACCESS_COPY_DEST,
+		D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+		D3D12_BARRIER_LAYOUT_COPY_DEST,
+		D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
+		m_texture.Get(),
+		CD3DX12_BARRIER_SUBRESOURCE_RANGE(0xffffffff));
+
+	const CD3DX12_BARRIER_GROUP barrierGroup(1, &toShaderResource);
+	m_commandList->Barrier(1, &barrierGroup);
+
+	ThrowIfFailed(m_commandList->Close());
+	ID3D12CommandList* lists[] = { m_commandList.Get() };
+	m_commandQueue->ExecuteCommandLists(1, lists);
+	WaitForGPU();
+
+	D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+	srvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srvDesc.Texture2D.MipLevels = 1;
+
+	m_device->CreateShaderResourceView(
+		m_texture.Get(),
+		&srvDesc,
+		m_srvHeap->GetCPUDescriptorHandleForHeapStart());
 }
 
 Microsoft::WRL::ComPtr<IDxcBlob> DirectXContext::CompileShader(const std::wstring& relativePath, const wchar_t* entryPoint, const wchar_t* target) {

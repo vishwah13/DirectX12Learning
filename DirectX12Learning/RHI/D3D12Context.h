@@ -40,7 +40,7 @@ inline void ThrowIfFailed(HRESULT hr)
 struct Vertex
 {
 	DirectX::XMFLOAT3 Position;
-	DirectX::XMFLOAT3 Color;
+	DirectX::XMFLOAT2 UV;
 };
 
 class DirectXContext
@@ -60,6 +60,7 @@ private:
 	void CreateTrianglePipeline();
 	void CreateGeometryBuffers();
 	void CreateDepthBuffer();
+	void CreateTexture();
 
 	Microsoft::WRL::ComPtr<IDxcBlob> CompileShader(
 	const std::wstring& relativePath,
@@ -105,4 +106,8 @@ private:
 	uint32_t m_indexCount = 0;
 
 	std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
+
+	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_srvHeap;
+	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_textureAllocation;
+	Microsoft::WRL::ComPtr<ID3D12Resource> m_texture;
 };
