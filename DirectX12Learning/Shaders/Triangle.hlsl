@@ -1,9 +1,9 @@
 cbuffer FrameConstants : register(b0)
 {
     float4x4 mvp;
+    uint textureIndex;
 };
 
-Texture2D gTexture : register(t0);
 SamplerState gSampler : register(s0);
 
 struct VSInput
@@ -28,5 +28,6 @@ VSOutput VSMain(VSInput input)
 
 float4 PSMain(VSOutput input) : SV_Target0
 {
-    return gTexture.Sample(gSampler,input.uv);
+    Texture2D tex = ResourceDescriptorHeap[textureIndex]; // need to try this ResourceDescriptorHeap[NonUniformResourceIndex(textureIndex)]
+    return tex.Sample(gSampler, input.uv);
 }

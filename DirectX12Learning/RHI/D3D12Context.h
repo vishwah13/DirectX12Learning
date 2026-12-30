@@ -43,6 +43,16 @@ struct Vertex
 	DirectX::XMFLOAT2 UV;
 };
 
+struct DrawConstants
+{
+	DirectX::SimpleMath::Matrix MVP;
+	uint32_t textureIndex;
+};
+
+static constexpr UINT kDrawConstantsDwords = sizeof(DrawConstants) / sizeof(uint32_t);
+static_assert(sizeof(DrawConstants) % sizeof(uint32_t) == 0, "Must be a multiple of 4 bytes");
+static_assert(kDrawConstantsDwords <= 64, "Exceeds 64-DWORD root signature budget");
+
 class DirectXContext
 {
 public:
@@ -110,4 +120,8 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_srvHeap;
 	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_textureAllocation;
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_texture;
+
+	uint32_t m_srvDescriptorSize = 0;
+	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_texture2Allocation;
+	Microsoft::WRL::ComPtr<ID3D12Resource> m_texture2;
 };
