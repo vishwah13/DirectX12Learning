@@ -81,8 +81,6 @@ private:
 	uint32_t m_height = 0;
 	uint32_t m_rtvDescriptorSize = 0;
 
-	Microsoft::WRL::ComPtr<IDXGIFactory7> m_factory;
-	Microsoft::WRL::ComPtr<IDXGIAdapter4> m_adapter;
 	Microsoft::WRL::ComPtr<ID3D12Device17> m_device;
 	Microsoft::WRL::ComPtr<D3D12MA::Allocator> m_allocator;
 

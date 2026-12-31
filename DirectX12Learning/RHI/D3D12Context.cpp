@@ -29,9 +29,77 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 
 #endif
 
-	ThrowIfFailed(CreateDXGIFactory2(dxgiFactoryFlags, IID_PPV_ARGS(&m_factory)));
-	ThrowIfFailed(m_factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&m_adapter)));
-	ThrowIfFailed(D3D12CreateDevice(m_adapter.Get(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(&m_device)));
+	ComPtr<IDXGIAdapter1> adapter1;
+	ComPtr<IDXGIFactory2> factory2;
+
+	ThrowIfFailed(CreateDXGIFactory2(dxgiFactoryFlags, IID_PPV_ARGS(&factory2)));
+
+	const D3D_FEATURE_LEVEL featureLevels[] = {
+		D3D_FEATURE_LEVEL_12_2,
+		D3D_FEATURE_LEVEL_12_1,
+		D3D_FEATURE_LEVEL_12_0
+	};
+
+	D3D_FEATURE_LEVEL selectedFeatureLevel = D3D_FEATURE_LEVEL_12_0;
+
+	auto tryCreateDeviceOnHardwareAdapter = [&](IDXGIAdapter1* adaptor) -> bool {
+		DXGI_ADAPTER_DESC1 desc;
+		adaptor->GetDesc1(&desc);
+
+		if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
+			return false;
+		}
+
+		for (D3D_FEATURE_LEVEL level : featureLevels) {
+			if (SUCCEEDED(D3D12CreateDevice(adaptor, level, IID_PPV_ARGS(&m_device)))) {
+				adapter1 = adaptor;
+				selectedFeatureLevel = level;
+				return true;
+			}
+		}
+		return false;
+	};
+
+	ComPtr<IDXGIFactory6> factory6;
+	if (SUCCEEDED(factory2.As(&factory6))) {
+		for (UINT adapterIndex = 0; SUCCEEDED(factory6->EnumAdapterByGpuPreference(adapterIndex, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter1))) ; ++adapterIndex)
+		{
+			if (tryCreateDeviceOnHardwareAdapter(adapter1.Get())) {
+				break;
+			}
+			
+		}
+	}
+
+	if (!m_device) {
+		for (UINT adapterIndex = 0; SUCCEEDED(factory2->EnumAdapters1(adapterIndex, &adapter1)); adapterIndex++)
+		{
+			if (tryCreateDeviceOnHardwareAdapter(adapter1.Get())) {
+				break;
+			}
+		}
+	}
+
+	if (!m_device) {
+		std::printf("Failed to create Device no hardware GPU available !!!!");
+		return;
+	}
+
+	// Print the selected GPU name and feature level right here:
+	DXGI_ADAPTER_DESC1 selectedDesc = {};
+	adapter1->GetDesc1(&selectedDesc);
+
+	const char* featureLevelStr = "Unknown";
+	switch (selectedFeatureLevel) {
+	case D3D_FEATURE_LEVEL_12_2: featureLevelStr = "12_2"; break;
+	case D3D_FEATURE_LEVEL_12_1: featureLevelStr = "12_1"; break;
+	case D3D_FEATURE_LEVEL_12_0: featureLevelStr = "12_0"; break;
+	default: break;
+	}
+
+	std::printf("Created D3D12 Device on: %ls (Feature Level: %s)\n",
+		selectedDesc.Description,
+		featureLevelStr);
 
 #if defined(_DEBUG)
 	// The debugger then stops on the exact API call that caused the error.
@@ -51,7 +119,7 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 
 	D3D12MA::ALLOCATOR_DESC allocDesc = {};
 	allocDesc.pDevice = m_device.Get();
-	allocDesc.pAdapter = m_adapter.Get();
+	allocDesc.pAdapter = adapter1.Get();
 	ThrowIfFailed(D3D12MA::CreateAllocator(&allocDesc, &m_allocator));
 
 	D3D12_COMMAND_QUEUE_DESC queueDesc = {};
@@ -68,8 +136,8 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 	scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
 	ComPtr<IDXGISwapChain1> swapChain1;
-	ThrowIfFailed(m_factory->CreateSwapChainForHwnd(m_commandQueue.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain1));
-	ThrowIfFailed(m_factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
+	ThrowIfFailed(factory2->CreateSwapChainForHwnd(m_commandQueue.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain1));
+	ThrowIfFailed(factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
 	ThrowIfFailed(swapChain1.As(&m_swapChain));
 
 	D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
