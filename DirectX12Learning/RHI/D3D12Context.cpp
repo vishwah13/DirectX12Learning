@@ -59,16 +59,16 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 			}
 		}
 		return false;
-	};
+		};
 
 	ComPtr<IDXGIFactory6> factory6;
 	if (SUCCEEDED(factory2.As(&factory6))) {
-		for (UINT adapterIndex = 0; SUCCEEDED(factory6->EnumAdapterByGpuPreference(adapterIndex, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter1))) ; ++adapterIndex)
+		for (UINT adapterIndex = 0; SUCCEEDED(factory6->EnumAdapterByGpuPreference(adapterIndex, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter1))); ++adapterIndex)
 		{
 			if (tryCreateDeviceOnHardwareAdapter(adapter1.Get())) {
 				break;
 			}
-			
+
 		}
 	}
 
@@ -274,8 +274,10 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 
 		m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-		m_commandList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
-		m_commandList->IASetIndexBuffer(&m_indexBufferView);
+		const D3D12_VERTEX_BUFFER_VIEW vbv = m_vertexBuffer.VertexBufferView();
+		const D3D12_INDEX_BUFFER_VIEW ibv = m_indexBuffer.IndexBufferView();
+		m_commandList->IASetVertexBuffers(0, 1, &vbv);
+		m_commandList->IASetIndexBuffer(&ibv);
 
 		const float t = std::chrono::duration<float>(
 			std::chrono::steady_clock::now() - m_startTime).count();
@@ -288,7 +290,7 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 		const Matrix world = Matrix::CreateRotationY(t) * Matrix::CreateRotationX(t * 0.6f);
 		const Matrix view = Matrix::CreateLookAt(Vector3(0.0f, 1.5f, 3.0f), Vector3::Zero, Vector3::Up);
 		const Matrix proj = Matrix::CreatePerspectiveFieldOfView(DirectX::XM_PIDIV4, aspect, 0.1f, 100.0f);
-		ID3D12DescriptorHeap* heaps[] = { m_srvHeap.GetHeap()};
+		ID3D12DescriptorHeap* heaps[] = { m_srvHeap.GetHeap() };
 		m_commandList->SetDescriptorHeaps(1, heaps);
 
 		// Bind render target + pipeline + dynamic state + draw
@@ -496,53 +498,40 @@ void DirectXContext::CreateGeometryBuffers() {
 	const UINT64 vbSize = sizeof(vertices);
 	const UINT64 ibSize = sizeof(indices);
 
-	D3D12MA::ALLOCATION_DESC defaultAllocDesc = {};
-	defaultAllocDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+	m_vertexBuffer = GpuBuffer::Builder()
+		.SetSize(vbSize)
+		.SetStride(sizeof(Vertex))
+		.SetHeapType(D3D12_HEAP_TYPE_DEFAULT)
+		.SetDebugName(L"Cube Vertex Buffer")
+		.Build(m_allocator.Get());
 
-	D3D12MA::ALLOCATION_DESC uploadAllocDesc = {};
-	uploadAllocDesc.HeapType = D3D12_HEAP_TYPE_UPLOAD;
+	m_indexBuffer = GpuBuffer::Builder()
+		.SetSize(ibSize)
+		.SetIndexFormat(DXGI_FORMAT_R32_UINT)
+		.SetHeapType(D3D12_HEAP_TYPE_DEFAULT)
+		.SetDebugName(L"Cube Index Buffer")
+		.Build(m_allocator.Get());
 
-	const CD3DX12_RESOURCE_DESC1 vbDesc = CD3DX12_RESOURCE_DESC1::Buffer(vbSize);
-	const CD3DX12_RESOURCE_DESC1 ibDesc = CD3DX12_RESOURCE_DESC1::Buffer(ibSize);
+	GpuBuffer uploadVB = GpuBuffer::Builder()
+		.SetSize(vbSize)
+		.SetHeapType(D3D12_HEAP_TYPE_UPLOAD)
+		.SetDebugName(L"Cube VB Staging")
+		.Build(m_allocator.Get());
+	uploadVB.Write(vertices, vbSize);
 
-	ThrowIfFailed(m_allocator->CreateResource3(
-		&defaultAllocDesc, &vbDesc, D3D12_BARRIER_LAYOUT_UNDEFINED,
-		nullptr, 0, nullptr, &m_vertexAllocation, IID_PPV_ARGS(&m_vertexBuffer)));
-
-	ThrowIfFailed(m_allocator->CreateResource3(
-		&defaultAllocDesc, &ibDesc, D3D12_BARRIER_LAYOUT_UNDEFINED,
-		nullptr, 0, nullptr, &m_indexAllocation, IID_PPV_ARGS(&m_indexBuffer)));
-
-	// 2. Allocate temporary CPU-writable (UPLOAD) staging buffers
-	ComPtr<D3D12MA::Allocation> vbUploadAlloc;
-	ComPtr<ID3D12Resource> vbUploadBuffer;
-	ThrowIfFailed(m_allocator->CreateResource3(
-		&uploadAllocDesc, &vbDesc, D3D12_BARRIER_LAYOUT_UNDEFINED,
-		nullptr, 0, nullptr, &vbUploadAlloc, IID_PPV_ARGS(&vbUploadBuffer)));
-
-	ComPtr<D3D12MA::Allocation> ibUploadAlloc;
-	ComPtr<ID3D12Resource> ibUploadBuffer;
-	ThrowIfFailed(m_allocator->CreateResource3(
-		&uploadAllocDesc, &ibDesc, D3D12_BARRIER_LAYOUT_UNDEFINED,
-		nullptr, 0, nullptr, &ibUploadAlloc, IID_PPV_ARGS(&ibUploadBuffer)));
-
-	const D3D12_RANGE noReadRange = { 0,0 };
-	void* mapped = nullptr;
-
-	ThrowIfFailed(vbUploadBuffer->Map(0, &noReadRange, &mapped));
-	std::memcpy(mapped, vertices, static_cast<size_t>(vbSize));
-	vbUploadBuffer->Unmap(0, nullptr);
-
-	ThrowIfFailed(ibUploadBuffer->Map(0, &noReadRange, &mapped));
-	std::memcpy(mapped, indices, static_cast<size_t>(ibSize));
-	ibUploadBuffer->Unmap(0, nullptr);
+	GpuBuffer uploadIB = GpuBuffer::Builder()
+		.SetSize(ibSize)
+		.SetHeapType(D3D12_HEAP_TYPE_UPLOAD)
+		.SetDebugName(L"Cube IB Staging")
+		.Build(m_allocator.Get());
+	uploadIB.Write(indices, ibSize);
 
 	ThrowIfFailed(m_commandAllocators[m_frameIndex]->Reset());
 	ThrowIfFailed(m_commandList->Reset(m_commandAllocators[m_frameIndex].Get(), nullptr));
 
 	//Copying from staging buffer to GPU memory.
-	m_commandList->CopyBufferRegion(m_vertexBuffer.Get(), 0, vbUploadBuffer.Get(), 0, vbSize);
-	m_commandList->CopyBufferRegion(m_indexBuffer.Get(), 0, ibUploadBuffer.Get(), 0, ibSize);
+	m_commandList->CopyBufferRegion(m_vertexBuffer.GetResource(), 0, uploadVB.GetResource(), 0, vbSize);
+	m_commandList->CopyBufferRegion(m_indexBuffer.GetResource(), 0, uploadIB.GetResource(), 0, ibSize);
 
 	const CD3DX12_BUFFER_BARRIER bufferBarriers[] = {
 		CD3DX12_BUFFER_BARRIER(
@@ -550,13 +539,13 @@ void DirectXContext::CreateGeometryBuffers() {
 			D3D12_BARRIER_SYNC_VERTEX_SHADING,
 			D3D12_BARRIER_ACCESS_COPY_DEST,
 			D3D12_BARRIER_ACCESS_VERTEX_BUFFER,
-			m_vertexBuffer.Get()),
+			m_vertexBuffer.GetResource()),
 		CD3DX12_BUFFER_BARRIER(
 			D3D12_BARRIER_SYNC_COPY,
 			D3D12_BARRIER_SYNC_INDEX_INPUT,
 			D3D12_BARRIER_ACCESS_COPY_DEST,
 			D3D12_BARRIER_ACCESS_INDEX_BUFFER,
-			m_indexBuffer.Get()),
+			m_indexBuffer.GetResource()),
 	};
 
 	const CD3DX12_BARRIER_GROUP barrierGroup(_countof(bufferBarriers), bufferBarriers);
@@ -567,14 +556,6 @@ void DirectXContext::CreateGeometryBuffers() {
 	m_commandQueue->ExecuteCommandLists(1, lists);
 
 	WaitForGPU();
-
-	m_vertexBufferView.BufferLocation = m_vertexBuffer->GetGPUVirtualAddress();
-	m_vertexBufferView.SizeInBytes = static_cast<UINT>(vbSize);
-	m_vertexBufferView.StrideInBytes = sizeof(Vertex);
-
-	m_indexBufferView.BufferLocation = m_indexBuffer->GetGPUVirtualAddress();
-	m_indexBufferView.SizeInBytes = static_cast<UINT>(ibSize);
-	m_indexBufferView.Format = DXGI_FORMAT_R32_UINT;
 
 }
 

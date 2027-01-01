@@ -26,6 +26,7 @@
 #include <chrono>
 
 #include "DescriptorHeap.h"
+#include "GpuBuffer.h"
 
 
 inline void ThrowIfFailed(HRESULT hr)
@@ -109,12 +110,8 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> m_trianglePSO;
 
-	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_vertexAllocation;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_vertexBuffer;
-	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_indexAllocation;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_indexBuffer;
-	D3D12_VERTEX_BUFFER_VIEW m_vertexBufferView = {};
-	D3D12_INDEX_BUFFER_VIEW m_indexBufferView = {};
+	GpuBuffer m_vertexBuffer;
+	GpuBuffer m_indexBuffer;
 	uint32_t m_indexCount = 0;
 
 	std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
