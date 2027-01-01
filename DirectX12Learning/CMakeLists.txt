@@ -4,6 +4,7 @@
 
 target_include_directories(DirectX12Learning PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${PIX_DIR}/Include/WinPixEventRuntime"
 )
 
 target_link_libraries(DirectX12Learning PRIVATE
@@ -15,6 +16,11 @@ target_link_libraries(DirectX12Learning PRIVATE
   dxgi.lib
   dxguid.lib
   dxcompiler.lib
+  "${PIX_DIR}/bin/x64/WinPixEventRuntime.lib"
+)
+
+target_compile_definitions(DirectX12Learning PRIVATE
+  $<$<CONFIG:Debug,RelWithDebInfo>:USE_PIX>
 )
 
 # Resolve Windows SDK version (VS 2026 sets ENV{WindowsSDKVersion} = "10.0.26100.0\")
@@ -44,4 +50,7 @@ add_custom_command(TARGET DirectX12Learning POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_CURRENT_SOURCE_DIR}/Shaders"
     "$<TARGET_FILE_DIR:DirectX12Learning>/Shaders"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${PIX_DIR}/bin/x64/WinPixEventRuntime.dll"
+    "$<TARGET_FILE_DIR:DirectX12Learning>/"
 )

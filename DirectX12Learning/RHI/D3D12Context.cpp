@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <vector>
 
+#include <pix3.h>
+
 using Microsoft::WRL::ComPtr;
 
 void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
@@ -52,7 +54,6 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 
 		for (D3D_FEATURE_LEVEL level : featureLevels) {
 			if (SUCCEEDED(D3D12CreateDevice(adaptor, level, IID_PPV_ARGS(&m_device)))) {
-				adapter1 = adaptor;
 				selectedFeatureLevel = level;
 				return true;
 			}
@@ -81,8 +82,7 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 	}
 
 	if (!m_device) {
-		std::printf("Failed to create Device no hardware GPU available !!!!");
-		return;
+		throw std::runtime_error("No D3D12 hardware adapter supporting feature level 12_0 found");
 	}
 
 	// Print the selected GPU name and feature level right here:
@@ -241,54 +241,59 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 	CD3DX12_CPU_DESCRIPTOR_HANDLE rtvHandle(
 		m_rtvHeap->GetCPUDescriptorHandleForHeapStart(), m_frameIndex, m_rtvDescriptorSize);
 	const D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_dsvHeap->GetCPUDescriptorHandleForHeapStart();
-	m_commandList->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
-	m_commandList->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
 
-	
-
-	const D3D12_VIEWPORT viewport = {
-		0.0f, 0.0f,
-		static_cast<float>(m_width),
-		static_cast<float>(m_height),
-		0.0f, 1.0f
-	};
-	const D3D12_RECT scissorRect = {
-		0, 0,
-		static_cast<LONG>(m_width),
-		static_cast<LONG>(m_height)
-	};
-
-	m_commandList->RSSetViewports(1, &viewport);
-	m_commandList->RSSetScissorRects(1, &scissorRect);
-
-	m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-	m_commandList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
-	m_commandList->IASetIndexBuffer(&m_indexBufferView);
-
-	const float t = std::chrono::duration<float>(
-		std::chrono::steady_clock::now() - m_startTime).count();
-	const float aspect = static_cast<float>(m_width) / static_cast<float>(m_height);
-
-	using DirectX::SimpleMath::Matrix;
-	using DirectX::SimpleMath::Vector3;
+	{
+		PIXScopedEvent(m_commandList.Get(), PIX_COLOR(80, 180, 255), "Main Pass - Rotating Cube");
+		m_commandList->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
+		m_commandList->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
 
 
-	const Matrix world = Matrix::CreateRotationY(t) * Matrix::CreateRotationX(t * 0.6f);
-	const Matrix view = Matrix::CreateLookAt(Vector3(0.0f, 1.5f, 3.0f), Vector3::Zero, Vector3::Up);
-	const Matrix proj = Matrix::CreatePerspectiveFieldOfView(DirectX::XM_PIDIV4, aspect, 0.1f, 100.0f);
-	ID3D12DescriptorHeap* heaps[] = { m_srvHeap.Get() };
-	m_commandList->SetDescriptorHeaps(1, heaps);
 
-	// Bind render target + pipeline + dynamic state + draw
-	m_commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, &dsvHandle);
-	m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
-	m_commandList->SetPipelineState(m_trianglePSO.Get());
+		const D3D12_VIEWPORT viewport = {
+			0.0f, 0.0f,
+			static_cast<float>(m_width),
+			static_cast<float>(m_height),
+			0.0f, 1.0f
+		};
+		const D3D12_RECT scissorRect = {
+			0, 0,
+			static_cast<LONG>(m_width),
+			static_cast<LONG>(m_height)
+		};
 
-	const DrawConstants constants = {world * view * proj, static_cast<uint32_t>(t/2.0f)%2};
-	m_commandList->SetGraphicsRoot32BitConstants(0, kDrawConstantsDwords, &constants, 0);
-	//m_commandList->SetGraphicsRootDescriptorTable(1, m_srvHeap->GetGPUDescriptorHandleForHeapStart());
-	m_commandList->DrawIndexedInstanced(m_indexCount, 1, 0, 0, 0);
+		m_commandList->RSSetViewports(1, &viewport);
+		m_commandList->RSSetScissorRects(1, &scissorRect);
+
+		m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+		m_commandList->IASetVertexBuffers(0, 1, &m_vertexBufferView);
+		m_commandList->IASetIndexBuffer(&m_indexBufferView);
+
+		const float t = std::chrono::duration<float>(
+			std::chrono::steady_clock::now() - m_startTime).count();
+		const float aspect = static_cast<float>(m_width) / static_cast<float>(m_height);
+
+		using DirectX::SimpleMath::Matrix;
+		using DirectX::SimpleMath::Vector3;
+
+
+		const Matrix world = Matrix::CreateRotationY(t) * Matrix::CreateRotationX(t * 0.6f);
+		const Matrix view = Matrix::CreateLookAt(Vector3(0.0f, 1.5f, 3.0f), Vector3::Zero, Vector3::Up);
+		const Matrix proj = Matrix::CreatePerspectiveFieldOfView(DirectX::XM_PIDIV4, aspect, 0.1f, 100.0f);
+		ID3D12DescriptorHeap* heaps[] = { m_srvHeap.Get() };
+		m_commandList->SetDescriptorHeaps(1, heaps);
+
+		// Bind render target + pipeline + dynamic state + draw
+		m_commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, &dsvHandle);
+		m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
+		m_commandList->SetPipelineState(m_trianglePSO.Get());
+
+		const DrawConstants constants = { world * view * proj, static_cast<uint32_t>(t / 2.0f) % 2 };
+		m_commandList->SetGraphicsRoot32BitConstants(0, kDrawConstantsDwords, &constants, 0);
+		//m_commandList->SetGraphicsRootDescriptorTable(1, m_srvHeap->GetGPUDescriptorHandleForHeapStart());
+		m_commandList->DrawIndexedInstanced(m_indexCount, 1, 0, 0, 0);
+
+	}
 
 	// Enhanced Barrier RENDER_TARGET to PRESENT
 	D3D12_TEXTURE_BARRIER toPresent = {};
