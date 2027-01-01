@@ -25,6 +25,8 @@
 #include <cstdio>
 #include <chrono>
 
+#include "DescriptorHeap.h"
+
 
 inline void ThrowIfFailed(HRESULT hr)
 {
@@ -79,18 +81,20 @@ private:
 
 	uint32_t m_width = 0;
 	uint32_t m_height = 0;
-	uint32_t m_rtvDescriptorSize = 0;
 
 	Microsoft::WRL::ComPtr<ID3D12Device17> m_device;
 	Microsoft::WRL::ComPtr<D3D12MA::Allocator> m_allocator;
 
-	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_dsvHeap;
+	DescriptorHeap m_dsvHeap;
+	DescriptorHandle m_depthDSV;
 	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_depthAllocation;
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_depthBuffer;
 
 	Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_commandQueue;
 	Microsoft::WRL::ComPtr<IDXGISwapChain4> m_swapChain;
-	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_rtvHeap;
+
+	DescriptorHeap m_rtvHeap;
+	DescriptorHandle m_backBufferRTVs[FrameCount];
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_backBuffers[FrameCount];
 
 	Microsoft::WRL::ComPtr<ID3D12CommandAllocator> m_commandAllocators[FrameCount];
@@ -115,7 +119,10 @@ private:
 
 	std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
 
-	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_srvHeap;
+	DescriptorHeap m_srvHeap;
+	DescriptorHandle m_textureSRV;
+	DescriptorHandle m_texture2SRV;
+
 	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_textureAllocation;
 	Microsoft::WRL::ComPtr<ID3D12Resource> m_texture;
 

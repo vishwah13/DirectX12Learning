@@ -140,20 +140,28 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 	ThrowIfFailed(factory2->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
 	ThrowIfFailed(swapChain1.As(&m_swapChain));
 
-	D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
-	rtvHeapDesc.NumDescriptors = FrameCount;
-	rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-	ThrowIfFailed(m_device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&m_rtvHeap)));
-	m_rtvDescriptorSize = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+	m_rtvHeap = DescriptorHeap::Builder()
+		.SetType(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)
+		.SetCapacity(FrameCount)
+		.SetDebugName(L"BackBuffer RTV Heap")
+		.Build(m_device.Get());
 
 	CreateBackBufferRTVs();
 
-	D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc = {};
-	dsvHeapDesc.NumDescriptors = 1;
-	dsvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-	ThrowIfFailed(m_device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&m_dsvHeap)));
+	m_dsvHeap = DescriptorHeap::Builder()
+		.SetType(D3D12_DESCRIPTOR_HEAP_TYPE_DSV)
+		.SetCapacity(1)
+		.SetDebugName(L"Main DSV Heap")
+		.Build(m_device.Get());
 
 	CreateDepthBuffer();
+
+	m_srvHeap = DescriptorHeap::Builder()
+		.SetType(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+		.SetCapacity(1024)
+		.SetShaderVisible(true)
+		.SetDebugName(L"Bindless SRV Heap")
+		.Build(m_device.Get());
 
 	for (uint32_t i = 0; i < FrameCount; ++i) {
 		ThrowIfFailed(m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&m_commandAllocators[i])));
@@ -172,11 +180,12 @@ void DirectXContext::Initialize(HWND hwnd, uint32_t width, uint32_t height) {
 
 void DirectXContext::CreateBackBufferRTVs() {
 
-	CD3DX12_CPU_DESCRIPTOR_HANDLE rtvHandle(m_rtvHeap->GetCPUDescriptorHandleForHeapStart());
 	for (uint32_t i = 0; i < FrameCount; ++i) {
 		ThrowIfFailed(m_swapChain->GetBuffer(i, IID_PPV_ARGS(&m_backBuffers[i])));
-		m_device->CreateRenderTargetView(m_backBuffers[i].Get(), nullptr, rtvHandle);
-		rtvHandle.Offset(1, m_rtvDescriptorSize);
+		if (!m_backBufferRTVs[i].IsValid()) {
+			m_backBufferRTVs[i] = m_rtvHeap.Allocate();
+		}
+		m_device->CreateRenderTargetView(m_backBuffers[i].Get(), nullptr, m_backBufferRTVs[i].cpu);
 	}
 }
 
@@ -238,9 +247,8 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 	m_commandList->Barrier(1, &barrierGroup);
 
 	// Clear back buffer
-	CD3DX12_CPU_DESCRIPTOR_HANDLE rtvHandle(
-		m_rtvHeap->GetCPUDescriptorHandleForHeapStart(), m_frameIndex, m_rtvDescriptorSize);
-	const D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+	const D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = m_backBufferRTVs[m_frameIndex].cpu;
+	const D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_depthDSV.cpu;
 
 	{
 		PIXScopedEvent(m_commandList.Get(), PIX_COLOR(80, 180, 255), "Main Pass - Rotating Cube");
@@ -280,7 +288,7 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 		const Matrix world = Matrix::CreateRotationY(t) * Matrix::CreateRotationX(t * 0.6f);
 		const Matrix view = Matrix::CreateLookAt(Vector3(0.0f, 1.5f, 3.0f), Vector3::Zero, Vector3::Up);
 		const Matrix proj = Matrix::CreatePerspectiveFieldOfView(DirectX::XM_PIDIV4, aspect, 0.1f, 100.0f);
-		ID3D12DescriptorHeap* heaps[] = { m_srvHeap.Get() };
+		ID3D12DescriptorHeap* heaps[] = { m_srvHeap.GetHeap()};
 		m_commandList->SetDescriptorHeaps(1, heaps);
 
 		// Bind render target + pipeline + dynamic state + draw
@@ -288,7 +296,11 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 		m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
 		m_commandList->SetPipelineState(m_trianglePSO.Get());
 
-		const DrawConstants constants = { world * view * proj, static_cast<uint32_t>(t / 2.0f) % 2 };
+		const bool useSecondTex = (static_cast<uint32_t>(t / 2.0f) % 2) == 1;
+		const DrawConstants constants = {
+			world * view * proj,
+			useSecondTex ? m_texture2SRV.index : m_textureSRV.index
+		};
 		m_commandList->SetGraphicsRoot32BitConstants(0, kDrawConstantsDwords, &constants, 0);
 		//m_commandList->SetGraphicsRootDescriptorTable(1, m_srvHeap->GetGPUDescriptorHandleForHeapStart());
 		m_commandList->DrawIndexedInstanced(m_indexCount, 1, 0, 0, 0);
@@ -591,17 +603,13 @@ void DirectXContext::CreateDepthBuffer() {
 
 	ThrowIfFailed(m_allocator->CreateResource3(&allocDesc, &depthDesc, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, &clearValue, 0, nullptr, &m_depthAllocation, IID_PPV_ARGS(&m_depthBuffer)));
 
-	m_device->CreateDepthStencilView(m_depthBuffer.Get(), nullptr, m_dsvHeap->GetCPUDescriptorHandleForHeapStart());
+	if (!m_depthDSV.IsValid()) {
+		m_depthDSV = m_dsvHeap.Allocate();
+	}
+	m_device->CreateDepthStencilView(m_depthBuffer.Get(), nullptr, m_depthDSV.cpu);
 }
 
 void DirectXContext::CreateTexture() {
-	D3D12_DESCRIPTOR_HEAP_DESC srvHeapDesc = {};
-	srvHeapDesc.NumDescriptors = 2;
-	srvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-	srvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-	ThrowIfFailed(m_device->CreateDescriptorHeap(&srvHeapDesc, IID_PPV_ARGS(&m_srvHeap)));
-
-	m_srvDescriptorSize = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
 	// Generating a procedural 256x256 RGBA8 checkerboard texture on the CPU
 	constexpr UINT texWidth = 256;
@@ -755,14 +763,11 @@ void DirectXContext::CreateTexture() {
 	srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srvDesc.Texture2D.MipLevels = 1;
 
-	m_device->CreateShaderResourceView(
-		m_texture.Get(),
-		&srvDesc,
-		m_srvHeap->GetCPUDescriptorHandleForHeapStart());
+	m_textureSRV = m_srvHeap.Allocate();
+	m_texture2SRV = m_srvHeap.Allocate();
+	m_device->CreateShaderResourceView(m_texture.Get(), &srvDesc, m_textureSRV.cpu);
+	m_device->CreateShaderResourceView(m_texture2.Get(), &srvDesc, m_texture2SRV.cpu);
 
-	CD3DX12_CPU_DESCRIPTOR_HANDLE slot1Handle(
-		m_srvHeap->GetCPUDescriptorHandleForHeapStart(), 1, m_srvDescriptorSize);
-	m_device->CreateShaderResourceView(m_texture2.Get(), &srvDesc, slot1Handle);
 }
 
 Microsoft::WRL::ComPtr<IDxcBlob> DirectXContext::CompileShader(const std::wstring& relativePath, const wchar_t* entryPoint, const wchar_t* target) {

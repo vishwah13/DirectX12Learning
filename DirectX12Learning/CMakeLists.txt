@@ -1,6 +1,6 @@
 ﻿add_executable(DirectX12Learning
   "Main.cpp"
- "Application.cpp" "Application.h" "RHI/D3D12Context.cpp" "RHI/D3D12Context.h" )
+ "Application.cpp" "Application.h" "RHI/D3D12Context.cpp" "RHI/D3D12Context.h"  "RHI/DescriptorHeap.h" "RHI/DescriptorHeap.cpp")
 
 target_include_directories(DirectX12Learning PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
