@@ -248,7 +248,7 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 
 	// Clear back buffer
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = m_backBufferRTVs[m_frameIndex].cpu;
-	const D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_depthDSV.cpu;
+	const D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_depthBuffer.GetDSV().cpu;
 
 	{
 		PIXScopedEvent(m_commandList.Get(), PIX_COLOR(80, 180, 255), "Main Pass - Rotating Cube");
@@ -301,7 +301,7 @@ void DirectXContext::RenderFrame(const float clearColor[4]) {
 		const bool useSecondTex = (static_cast<uint32_t>(t / 2.0f) % 2) == 1;
 		const DrawConstants constants = {
 			world * view * proj,
-			useSecondTex ? m_texture2SRV.index : m_textureSRV.index
+			useSecondTex ? m_texture.GetSRVIndex() : m_texture2.GetSRVIndex()
 		};
 		m_commandList->SetGraphicsRoot32BitConstants(0, kDrawConstantsDwords, &constants, 0);
 		//m_commandList->SetGraphicsRootDescriptorTable(1, m_srvHeap->GetGPUDescriptorHandleForHeapStart());
@@ -561,33 +561,12 @@ void DirectXContext::CreateGeometryBuffers() {
 
 void DirectXContext::CreateDepthBuffer() {
 
+	m_depthBuffer.FreeDescriptors(nullptr, nullptr, &m_dsvHeap);
 	m_depthBuffer.Reset();
-	m_depthAllocation.Reset();
 
-	D3D12MA::ALLOCATION_DESC allocDesc = {};
-	allocDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
-
-	const CD3DX12_RESOURCE_DESC1 depthDesc = CD3DX12_RESOURCE_DESC1::Tex2D(
-		DXGI_FORMAT_D32_FLOAT,
-		m_width,
-		m_height,
-		1, // arraySize
-		1, // mipLevels
-		1, // sampleCount
-		0, // sampleQuality
-		D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
-
-	D3D12_CLEAR_VALUE clearValue = {};
-	clearValue.Format = DXGI_FORMAT_D32_FLOAT;
-	clearValue.DepthStencil.Depth = 1.0f;
-	clearValue.DepthStencil.Stencil = 0;
-
-	ThrowIfFailed(m_allocator->CreateResource3(&allocDesc, &depthDesc, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, &clearValue, 0, nullptr, &m_depthAllocation, IID_PPV_ARGS(&m_depthBuffer)));
-
-	if (!m_depthDSV.IsValid()) {
-		m_depthDSV = m_dsvHeap.Allocate();
-	}
-	m_device->CreateDepthStencilView(m_depthBuffer.Get(), nullptr, m_depthDSV.cpu);
+	m_depthBuffer = GpuTexture::CreateDepthBuffer(
+		m_device.Get(), m_allocator.Get(), m_dsvHeap,
+		m_width, m_height, DXGI_FORMAT_D32_FLOAT, L"Main Depth Buffer");
 }
 
 void DirectXContext::CreateTexture() {
@@ -625,129 +604,35 @@ void DirectXContext::CreateTexture() {
 		}
 	}
 
-	const CD3DX12_RESOURCE_DESC1 texDesc = CD3DX12_RESOURCE_DESC1::Tex2D(DXGI_FORMAT_R8G8B8A8_UNORM, texWidth, texHeight, 1, 1);
-
-	D3D12MA::ALLOCATION_DESC defaultAllocaDesc = {};
-	defaultAllocaDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
-
-	ThrowIfFailed(m_allocator->CreateResource3(&defaultAllocaDesc, &texDesc, D3D12_BARRIER_LAYOUT_COPY_DEST, nullptr, 0, nullptr, &m_textureAllocation, IID_PPV_ARGS(&m_texture)));
-
-	ThrowIfFailed(m_allocator->CreateResource3(
-		&defaultAllocaDesc, &texDesc, D3D12_BARRIER_LAYOUT_COPY_DEST,
-		nullptr, 0, nullptr, &m_texture2Allocation, IID_PPV_ARGS(&m_texture2)));
-
-	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
-	UINT numRows = 0;
-	UINT64 rowSizeInBytes = 0;
-	UINT64 uploadBufferSize = 0;
-	m_device->GetCopyableFootprints1(
-		&texDesc, 0, 1, 0,
-		&footprint, &numRows, &rowSizeInBytes, &uploadBufferSize);
-
-	D3D12MA::ALLOCATION_DESC uploadAllocDesc = {};
-	uploadAllocDesc.HeapType = D3D12_HEAP_TYPE_UPLOAD;
-	const CD3DX12_RESOURCE_DESC1 uploadDesc = CD3DX12_RESOURCE_DESC1::Buffer(uploadBufferSize);
-
-	ComPtr<D3D12MA::Allocation> uploadAlloc = {};
-	ComPtr<ID3D12Resource> uploadBuffer;
-	ThrowIfFailed(m_allocator->CreateResource3(
-		&uploadAllocDesc,
-		&uploadDesc,
-		D3D12_BARRIER_LAYOUT_UNDEFINED,
-		nullptr, 0, nullptr,
-		&uploadAlloc,
-		IID_PPV_ARGS(&uploadBuffer)));
-
-	const D3D12_RANGE noReadRange = { 0, 0 };
-	uint8_t* mapped = nullptr;
-	ThrowIfFailed(uploadBuffer->Map(0, &noReadRange, reinterpret_cast<void**>(&mapped)));
-
-	const UINT srcRowPitch = texWidth * bytesPerPixel;
-	for (UINT row = 0; row < numRows; ++row)
-	{
-		std::memcpy(
-			mapped + footprint.Offset + row * footprint.Footprint.RowPitch,
-			pixels.data() + row * srcRowPitch,
-			static_cast<size_t>(rowSizeInBytes));
-	}
-	uploadBuffer->Unmap(0, nullptr);
-
-	ComPtr<D3D12MA::Allocation> uploadAlloc2;
-	ComPtr<ID3D12Resource> uploadBuffer2;
-	ThrowIfFailed(m_allocator->CreateResource3(
-		&uploadAllocDesc, &uploadDesc, D3D12_BARRIER_LAYOUT_UNDEFINED,
-		nullptr, 0, nullptr, &uploadAlloc2, IID_PPV_ARGS(&uploadBuffer2)));
-
-	ThrowIfFailed(uploadBuffer2->Map(0, &noReadRange, reinterpret_cast<void**>(&mapped)));
-	for (UINT row = 0; row < numRows; ++row)
-	{
-		std::memcpy(
-			mapped + footprint.Offset + row * footprint.Footprint.RowPitch,
-			pixels2.data() + row * srcRowPitch,
-			static_cast<size_t>(rowSizeInBytes));
-	}
-	uploadBuffer2->Unmap(0, nullptr);
+	m_texture = GpuTexture::CreateColorTexture(m_allocator.Get(), texWidth, texHeight, DXGI_FORMAT_R8G8B8A8_UNORM, L"Checkerboard Texture");
+	m_texture2 = GpuTexture::CreateColorTexture(m_allocator.Get(), texWidth, texHeight, DXGI_FORMAT_R8G8B8A8_UNORM, L"Stripe Texture");
 
 	ThrowIfFailed(m_commandAllocators[m_frameIndex]->Reset());
 	ThrowIfFailed(m_commandList->Reset(m_commandAllocators[m_frameIndex].Get(), nullptr));
 
-	D3D12_TEXTURE_COPY_LOCATION dstLoc = {};
-	dstLoc.pResource = m_texture.Get();
-	dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-	dstLoc.SubresourceIndex = 0;
+	GpuBuffer staging1 = m_texture.RecordUpload(m_device.Get(), m_allocator.Get(), m_commandList.Get(), pixels.data(), bytesPerPixel);
+	GpuBuffer staging2 = m_texture2.RecordUpload(m_device.Get(), m_allocator.Get(), m_commandList.Get(), pixels2.data(), bytesPerPixel);
 
-
-	D3D12_TEXTURE_COPY_LOCATION srcLoc = {};
-	srcLoc.pResource = uploadBuffer.Get();
-	srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-	srcLoc.PlacedFootprint = footprint;
-
-	m_commandList->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
-
-	dstLoc.pResource = m_texture2.Get();
-	srcLoc.pResource = uploadBuffer2.Get();
-	m_commandList->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
-
-	const CD3DX12_TEXTURE_BARRIER toShaderResource(
-		D3D12_BARRIER_SYNC_COPY,
-		D3D12_BARRIER_SYNC_PIXEL_SHADING,
-		D3D12_BARRIER_ACCESS_COPY_DEST,
-		D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-		D3D12_BARRIER_LAYOUT_COPY_DEST,
-		D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
-		m_texture.Get(),
-		CD3DX12_BARRIER_SUBRESOURCE_RANGE(0xffffffff));
-
-	const CD3DX12_TEXTURE_BARRIER toShaderResource2(
-		D3D12_BARRIER_SYNC_COPY,
-		D3D12_BARRIER_SYNC_PIXEL_SHADING,
-		D3D12_BARRIER_ACCESS_COPY_DEST,
-		D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
-		D3D12_BARRIER_LAYOUT_COPY_DEST,
-		D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
-		m_texture2.Get(),
-		CD3DX12_BARRIER_SUBRESOURCE_RANGE(0xffffffff));
-
-	const CD3DX12_TEXTURE_BARRIER barriers[] = { toShaderResource , toShaderResource2 };
+	const CD3DX12_TEXTURE_BARRIER barriers[] = {
+		m_texture.MakeBarrier(
+			D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_PIXEL_SHADING,
+			D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+			D3D12_BARRIER_LAYOUT_SHADER_RESOURCE),
+		m_texture2.MakeBarrier(
+			D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_PIXEL_SHADING,
+			D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_SHADER_RESOURCE,
+			D3D12_BARRIER_LAYOUT_SHADER_RESOURCE),
+	};
 	const CD3DX12_BARRIER_GROUP barrierGroup(_countof(barriers), barriers);
 	m_commandList->Barrier(1, &barrierGroup);
-
 
 	ThrowIfFailed(m_commandList->Close());
 	ID3D12CommandList* lists[] = { m_commandList.Get() };
 	m_commandQueue->ExecuteCommandLists(1, lists);
 	WaitForGPU();
 
-	D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-	srvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-	srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-	srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	srvDesc.Texture2D.MipLevels = 1;
-
-	m_textureSRV = m_srvHeap.Allocate();
-	m_texture2SRV = m_srvHeap.Allocate();
-	m_device->CreateShaderResourceView(m_texture.Get(), &srvDesc, m_textureSRV.cpu);
-	m_device->CreateShaderResourceView(m_texture2.Get(), &srvDesc, m_texture2SRV.cpu);
+	m_texture.CreateSRV(m_device.Get(), m_srvHeap);
+	m_texture2.CreateSRV(m_device.Get(), m_srvHeap);
 
 }
 

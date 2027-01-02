@@ -27,6 +27,7 @@
 
 #include "DescriptorHeap.h"
 #include "GpuBuffer.h"
+#include "GpuTexture.h"
 
 
 inline void ThrowIfFailed(HRESULT hr)
@@ -87,9 +88,7 @@ private:
 	Microsoft::WRL::ComPtr<D3D12MA::Allocator> m_allocator;
 
 	DescriptorHeap m_dsvHeap;
-	DescriptorHandle m_depthDSV;
-	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_depthAllocation;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_depthBuffer;
+	GpuTexture m_depthBuffer;
 
 	Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_commandQueue;
 	Microsoft::WRL::ComPtr<IDXGISwapChain4> m_swapChain;
@@ -117,13 +116,7 @@ private:
 	std::chrono::steady_clock::time_point m_startTime = std::chrono::steady_clock::now();
 
 	DescriptorHeap m_srvHeap;
-	DescriptorHandle m_textureSRV;
-	DescriptorHandle m_texture2SRV;
-
-	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_textureAllocation;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_texture;
-
-	uint32_t m_srvDescriptorSize = 0;
-	Microsoft::WRL::ComPtr<D3D12MA::Allocation> m_texture2Allocation;
-	Microsoft::WRL::ComPtr<ID3D12Resource> m_texture2;
+	
+	GpuTexture m_texture;
+	GpuTexture m_texture2;
 };

@@ -15,7 +15,7 @@ struct DescriptorHandle
 {
 	D3D12_CPU_DESCRIPTOR_HANDLE cpu = {};
 	D3D12_GPU_DESCRIPTOR_HANDLE gpu = {};
-	uint32_t index = UINT32_MAX;
+	uint32_t index = UINT32_MAX; // Slot number inside the Descriptor heap, in HLSL needed for ResourceDescriptorHeap[index].
 
 	bool IsValid() const { return index != UINT32_MAX; }
 	bool IsShaderVisible() const { return gpu.ptr != 0; }
